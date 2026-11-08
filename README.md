@@ -41,6 +41,7 @@ User (natural language) → Agent → Tools → Safety Guard → Microscope Cont
 | [Using Microclaw](docs/using-microclaw.md) | What a session is, what leaves the machine, skills, hooks, compiling a session to a standalone script |
 | [Safety configuration](docs/safety-config.md) | The `safety_config.yaml` schema, every gate, and what a section's absence means |
 | [The browser GUI](docs/browser-gui.md) | The chat interface, the desktop shortcut, API keys, remote access |
+| [Using a local model](docs/local-llm-model.md) | Serving a model with llama.cpp, the settings Microclaw needs, what to expect, troubleshooting, models tested |
 | [CLI reference](docs/cli-reference.md) | Flags and subcommands, the history viewer, where files live |
 | [Publishing a skill package](docs/publishing-skill-packages.md) | Ship your own skill or analysis worker from your own repository: manifest, locks, worker protocol, signing |
 | [Developing Microclaw](docs/development.md) | Source install, the test suite, building a safety profile by hand |

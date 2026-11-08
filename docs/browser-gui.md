@@ -107,3 +107,15 @@ To swap keys mid-session, click the `key …AA8f` chip in the header. Saving wit
 *Remember on this machine* applies the key to the running process only, so a key
 already in the credential store comes back on the next start — the UI says so when
 that is the case.
+
+With a local model ([Using a local model](local-llm-model.md)), the same controls
+serve the local server instead. The key chip holds the server's own key
+(`MICROCLAW_LLM_API_KEY`, stored separately from any Anthropic key) and is
+optional, because a server started without `--api-key` needs none — so the page
+does not ask for a key before you can send. The model chip names the model the
+server reports, and a reasoning-level selector beside it (*Server default*, Low,
+Medium, High) changes the level for this process only;
+`MICROCLAW_LLM_REASONING_EFFORT` sets the level it starts with. Like the model
+chip, it refuses mid-turn. The
+first reply after switching to a level not used yet this session is slower, and
+the page says so when you switch.
