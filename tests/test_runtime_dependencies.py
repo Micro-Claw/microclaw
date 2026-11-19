@@ -2,7 +2,7 @@
 
 `microclaw.agent` is imported by every entry point (CLI, `serve`, the desktop
 launcher), so a module it needs that is not in `[project] dependencies` makes a
-plain `install.bat` install (`.[serve]`) fail to start at all. design/84 84a
+plain `install.bat` install (`.[serve]`) fail to start at all. design/91 91a
 imported `httpx` at the top of `agent.py` while `httpx` was declared only in the
 `test` extra; it had arrived transitively through `anthropic`, which since moved
 to `httpx2`, so a fresh non-editable `.[serve]` install raised

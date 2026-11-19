@@ -1,6 +1,6 @@
 Raw HTTP responses recorded on 2026-10-01 from a real llama.cpp server
 (build b11260-e904318a2, Qwen3.8-27B-UD-Q4_K_XL.gguf, `-c 131072 -np 1 --jinja
--fa on --cache-type-k q8_0 --cache-type-v q8_0`, text-only) for design/84.
+-fa on --cache-type-k q8_0 --cache-type-v q8_0`, text-only) for design/91.
 
 Each `.http` file: `HTTP <status>`, a JSON dict of response headers, a blank
 line, then the exact body bytes. Chat requests carried Microclaw's

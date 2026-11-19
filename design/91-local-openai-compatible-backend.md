@@ -1,7 +1,10 @@
 # A local model behind the same loop
 
-Status: **PROPOSED**, 2026-10-01. Nothing implemented. The evidence below is a
-three-request spike, not a session.
+Status: **IMPLEMENTED**, landing via PR #62. 91a–91e were built and gated on the
+fork; a demo-machine run on 2026-10-27 scored 7/9, with both compaction limbs
+NOT EXERCISED (R161, R17, R165). Switching between the Anthropic API and a
+local backend within one install is not covered and is a follow-up block.
+(Originally proposed 2026-10-01 from a three-request spike.)
 
 ## Problem
 
@@ -166,6 +169,8 @@ model.
 ## Run ledger
 
 Notebook drafted on `Qwen-local-model` from `main` `9e9271a`.
+
+All five blocks reach `main` together through PR #62.
 
 | block | branch | start | state |
 |---|---|---|---|
