@@ -622,10 +622,15 @@ class ConversationStore:
                 self.last_compaction_declined = not self._declined_stretch
                 self._declined_stretch = True
                 return current
-        if chosen == self._cut or chosen_estimate > self.high_water_tokens:
-            # Keep the cached prefix when folding cannot get this view under
-            # high-water; a checkpoint that still triggers next round only
-            # forces the server to prefill the same history again.
+        if chosen == self._cut or (
+            self.local_context_ceiling is not None
+            and chosen_estimate > self.high_water_tokens
+        ):
+            # Local path only (D9): keep the cached prefix when folding cannot
+            # get this view under high-water, since a checkpoint that still
+            # triggers next round only forces the server to prefill again.
+            # The Anthropic path keeps the deepest available fold, as before
+            # design/91; D9 was never measured against the API.
             self.last_compaction_declined = not self._declined_stretch
             self._declined_stretch = True
             return current

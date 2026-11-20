@@ -169,10 +169,8 @@ def test_compaction_keeps_two_complete_recent_turns_when_budget_is_impossible():
 
     view = store.model_messages(history)
 
-    # The recent-turn floor makes every candidate remain over high-water, so
-    # D9 leaves the complete current view unchanged.
-    assert view == history
-    assert estimate_tokens(view) > store.high_water_tokens
+    assert view[1:] == history[-4:]
+    assert estimate_tokens(view) > store.low_water_tokens
 
 
 def test_gate_shape_waits_until_a_whole_turn_fold_clears_high_water():
@@ -212,7 +210,8 @@ def test_gate_shape_waits_until_a_whole_turn_fold_clears_high_water():
     assert compacted[0]["content"][0]["text"].startswith("Conversation checkpoint:")
 
 
-def test_default_text_mode_store_declines_an_unhelpful_fold():
+@pytest.mark.parametrize("local", [True, False], ids=["local", "anthropic"])
+def test_only_the_local_store_declines_a_fold_that_stays_over_high_water(local):
     history = []
     for index in range(8):
         history.extend([
@@ -221,9 +220,16 @@ def test_default_text_mode_store_declines_an_unhelpful_fold():
         ])
     store = ConversationStore(AuditLog(None, enabled=False),
                               high_water_tokens=1500, low_water_tokens=800)
+    if local:
+        store.local_context_ceiling = 100_000  # The fit valve stays out of this case.
     view = store.model_messages(history)
-    assert view == history
-    assert store.compaction_count == 0
+    if local:
+        assert view == history
+        assert store.compaction_count == 0
+    else:
+        assert store.compaction_count == 1
+        assert estimate_tokens(view) < estimate_tokens(history)
+        assert estimate_tokens(view) > store.high_water_tokens
 
 
 def test_tool_input_heavy_checkpoint_shrinks_history_meaningfully():

@@ -263,6 +263,14 @@ cache) survives, and the real limit is the server's, which the request still
 fits (F1's peak: 120,205 of 131,072). Both backends; the Anthropic path gains
 the same saving on cache rewrites (design/82).
 
+**Narrowed at merge (operator, 2026-11-20): local backend only.** The
+Anthropic path keeps its pre-91 compaction, which commits the deepest
+available fold even when that fold is still above high-water. D9's cache
+argument for the API was never measured: on a 195,556-token history whose last
+two turns alone exceed high-water, D9 sent the whole history where `main` sent
+128,863 tokens. Applying D9 to the Anthropic path would need a measured
+session first.
+
 **D10 — the operator sees what a compaction does and costs.** The `compaction`
 event carries the estimate before and after, and an expected rebuild time from
 this session's own measured prefill rate (not a constant); a declined
@@ -329,8 +337,7 @@ unless the current view would not fit the server.** Otherwise send as is (D9's
 decline). The safety valve compares the *calibrated* view (D13) with what the
 server can take — `n_ctx − fixed − MAX_OUTPUT_TOKENS − margin`, in server
 tokens — and, when the view would not fit, commits the deepest fold at or below
-high-water as 91c does. The Anthropic path keeps 91c's D9 unchanged: it has no
-server-reported limit to calibrate against.
+high-water as 91c does. The Anthropic path does not use D9 (see the note under D9).
 
 **D13 (F3, F4) — calibrate the estimate against the server's own count.** Each
 local response reports `prompt_tokens`; with the fixed prompt known (91b), the
