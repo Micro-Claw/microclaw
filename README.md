@@ -29,7 +29,7 @@ to standalone Pycro-Manager scripts for re-use outside of the agent.
 User (natural language) → Agent → Tools → Safety Guard → Microscope Controller → PM ZMQ → MM GUI
 ```
 
-- **Agent**: `claude-opus-4-8` via Anthropic API with tool use and prompt caching.
+- **Agent**: `claude-opus-5-5` via Anthropic API with tool use and prompt caching.
 - **Safety**: User-defined `safety_config.yaml` enforced as a hard gate before every hardware call. The AI cannot override these limits.
 - **Backend**: Pycro-Manager (ZMQ on port 4827). Open Micro-Manager normally. Microclaw connects to the running instance.
 

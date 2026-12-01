@@ -1116,17 +1116,96 @@ class TestBadModel:
         assert store.audit.records == [{"role": "user", "content": "attempted"}]
 
 
+STALE_THINKING_400 = (
+    "messages.5.content.0: Invalid `signature` in `thinking` block. The block is "
+    "bound to a different conversation. Remove the block, or set "
+    "`thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\". That "
+    "setting requires the `thinking-binding-controls-2026-08-01` value in the "
+    "`anthropic-beta` header."
+)
+
+
+def bad_request(message):
+    return anthropic.BadRequestError(
+        message, response=httpx.Response(400, request=httpx.Request("POST", "/")),
+        body=None,
+    )
+
+
+class TestStaleThinkingBlocks:
+    """Opus 5.5 binds thinking to the conversation before it; compaction or a
+    system-prompt change makes an enforced account reject the next request."""
+
+    def test_first_request_is_unchanged(self, mock_ctrl, guard, monkeypatch):
+        monkeypatch.setattr("microclaw.agent._drop_stale_thinking", set())
+        client = make_mock_client([text_response("done")])
+        with patch("microclaw.agent._get_client", return_value=client):
+            list(run_agent_iter("go", mock_ctrl, guard, []))
+        sent = client.messages.stream.call_args.kwargs
+        assert "extra_body" not in sent and "extra_headers" not in sent
+
+    def test_mismatch_retries_with_drop_block_and_keeps_it(
+        self, mock_ctrl, guard, monkeypatch
+    ):
+        monkeypatch.setattr("microclaw.agent._drop_stale_thinking", set())
+        monkeypatch.setattr("microclaw.agent.time.sleep",
+                            lambda s: pytest.fail("a stale-block retry must not back off"))
+        client = MagicMock()
+        client.messages.stream.side_effect = [
+            bad_request(STALE_THINKING_400),
+            FakeStream(text_response("one")),
+            FakeStream(text_response("two")),
+        ]
+        messages = []
+        with patch("microclaw.agent._get_client", return_value=client):
+            first = list(run_agent_iter("go", mock_ctrl, guard, messages, model="m"))
+            list(run_agent_iter("again", mock_ctrl, guard, messages, model="m"))
+
+        assert first[-1] == {"type": "done", "reply": "one"}
+        assert not any(e["type"] == "retry" for e in first)
+        calls = client.messages.stream.call_args_list
+        assert len(calls) == 3
+        assert "extra_body" not in calls[0].kwargs
+        for call in calls[1:]:
+            assert call.kwargs["extra_headers"] == {
+                "anthropic-beta": "thinking-binding-controls-2026-08-01"}
+            assert call.kwargs["extra_body"] == {"thinking": {
+                "type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+            }}
+
+    def test_other_bad_requests_still_raise(self, mock_ctrl, guard, monkeypatch):
+        monkeypatch.setattr("microclaw.agent._drop_stale_thinking", set())
+        client = MagicMock()
+        client.messages.stream.side_effect = bad_request("max_tokens: too large")
+        with patch("microclaw.agent._get_client", return_value=client):
+            with pytest.raises(anthropic.BadRequestError):
+                list(run_agent_iter("go", mock_ctrl, guard, []))
+        assert client.messages.stream.call_count == 1
+
+    def test_a_second_mismatch_with_drop_block_set_raises(
+        self, mock_ctrl, guard, monkeypatch
+    ):
+        monkeypatch.setattr("microclaw.agent._drop_stale_thinking", {"m"})
+        client = MagicMock()
+        client.messages.stream.side_effect = bad_request(STALE_THINKING_400)
+        with patch("microclaw.agent._get_client", return_value=client):
+            with pytest.raises(anthropic.BadRequestError):
+                list(run_agent_iter("go", mock_ctrl, guard, [], model="m"))
+        assert client.messages.stream.call_count == 1
+
+
 class TestKnownModels:
     def test_ids_are_fetched_once_and_cached(self, monkeypatch):
         import microclaw.agent as agent
         monkeypatch.setattr(agent, "_known_models", None)
         client = MagicMock()
         client.models.list.return_value.data = [
-            types.SimpleNamespace(id="claude-opus-4-8"),
+            types.SimpleNamespace(id="claude-opus-5-5"),
             types.SimpleNamespace(id="claude-haiku-4-5-20251001"),
         ]
         with patch("microclaw.agent._get_client", return_value=client):
-            assert agent.known_models() == ["claude-opus-4-8", "claude-haiku-4-5-20251001"]
+            assert agent.known_models() == ["claude-opus-5-5", "claude-haiku-4-5-20251001"]
             agent.known_models()
         assert client.models.list.call_count == 1
 

@@ -26,7 +26,7 @@ from microclaw.conversation import ConversationStore
 
 # Latest available Opus at time of writing (verified against the Claude API
 # model reference). Override per-run with --model or the MICROCLAW_MODEL env var.
-DEFAULT_MODEL = "claude-opus-4-8"
+DEFAULT_MODEL = "claude-opus-5-5"
 MODEL_ENV = "MICROCLAW_MODEL"
 
 # Default cap on tool-call rounds per user turn — bounds a runaway loop.
@@ -35,6 +35,14 @@ DEFAULT_MAX_ITERATIONS = 50
 
 _client: anthropic.Anthropic | None = None
 _known_models: list[str] | None = None
+# Models whose thinking blocks are bound to the conversation before them
+# (preserved thinking). Compaction, a knowledge save or a skill install edits
+# that prefix, and an enforced account then rejects the next request. A model
+# joins this set the first time the API says so, and from then on every request
+# to it asks the API to drop stale blocks instead. Learned rather than listed,
+# so a model without that check is sent exactly what it was sent before.
+_drop_stale_thinking: set[str] = set()
+THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 LLM_BASE_URL_ENV = "MICROCLAW_LLM_BASE_URL"
 LLM_API_KEY_ENV = "MICROCLAW_LLM_API_KEY"
 _local_models: list[str] | None = None
@@ -929,6 +937,12 @@ def _stream_one_round(messages, system_blocks, model, tool_schemas,
             # parameter when the session exposes nothing rather than send an
             # empty array. A tools-less request is an ordinary conversation.
             offered = {"tools": tool_schemas} if tool_schemas else {}
+            if model in _drop_stale_thinking:
+                offered["extra_headers"] = {"anthropic-beta": THINKING_BINDING_BETA}
+                offered["extra_body"] = {"thinking": {
+                    "type": "adaptive",
+                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                }}
             with _get_client().messages.stream(
                 model=model,
                 max_tokens=MAX_OUTPUT_TOKENS,
@@ -971,6 +985,16 @@ def _stream_one_round(messages, system_blocks, model, tool_schemas,
                     except Exception as exc:
                         print(f"[microclaw] Could not record usage: {exc}", file=sys.stderr)
                 return response
+        except anthropic.BadRequestError as e:
+            # No typed error exists for a stale thinking block; the API's
+            # message names the field that fixes it. Retry at once with it set:
+            # the rejection is decided before any output, so nothing ran.
+            if "prefix_mismatch_behavior" not in str(e) or model in _drop_stale_thinking:
+                raise
+            _drop_stale_thinking.add(model)
+            return (yield from _stream_one_round(
+                messages, system_blocks, model, tool_schemas,
+                context_provider, iteration, usage_sink))
         except anthropic.NotFoundError as e:
             # A free-text model picker (v4c) can hold an id the API rejects.
             # Without this it escapes run_agent_iter as a 500 on the SSE stream.
@@ -1041,6 +1065,8 @@ def _local_request_body(model_messages, system_blocks, tool_schemas, model, visi
                     get = lambda key: getattr(block, key)
                 if kind == "text":
                     texts.append(get("text"))
+                elif kind in ("thinking", "redacted_thinking"):
+                    continue  # Claude's reasoning; a local model has no slot for it.
                 elif kind == "tool_use":
                     calls.append({
                         "id": get("id"),
