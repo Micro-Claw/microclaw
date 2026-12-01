@@ -58,6 +58,7 @@ def main() -> int:
     history_path = usage_path.with_name(usage_path.name.replace("_usage.jsonl", "_history.jsonl"))
     records = load(usage_path)
     print(f"{usage_path.name}: {len(records)} model calls")
+    print("model:", ", ".join(sorted({str(r.get("model")) for r in records})))
     if not records or any("text_characters" not in r for r in records):
         print("NOT EXERCISED - usage records carry no text_characters: "
               "this session ran on a tree without block 91f (check step 1's PIN line)")

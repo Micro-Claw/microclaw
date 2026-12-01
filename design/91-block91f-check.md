@@ -1,5 +1,10 @@
 # Block 91f check — an empty local reply is retried once, then named
 
+**Round 2 — Qwen3.5-4B.** Round 1 (9B, 2026-12-01, session
+`20261201_153527_867447`) passed L1. L2/L3 were NOT EXERCISED: 5 of 5 turns
+had text. The 4B left 3 of 4 turns empty on 2026-10-27, so this round uses it.
+Steps 1–5 are unchanged.
+
 **Machine: the demo machine (A743-RIE-PC28)**, clone `D:\Code\microclaw`,
 **Windows PowerShell 5.1**, Micro-Manager open on the demo config. About
 **10 minutes**. No exposures. The safety config is not touched.
@@ -9,17 +14,17 @@ no visible text, Microclaw asks once more instead of showing nothing. If the
 second answer is empty too, you see **"The model returned no visible reply."**
 Neither empty reply is saved to the history.
 
-The model decides whether it gives an empty reply; we can't cause one. On
-2026-12-01 the 9B did it in 2 of 3 turns, so five prompts should produce at
-least one. If none happens, the script says NOT EXERCISED. Send the folder
+The model decides whether it gives an empty reply; we can't cause one. The 4B
+did it in 3 of 4 turns on 2026-10-27. If none happens, the script says NOT EXERCISED. Send the folder
 anyway.
 
 ## 0 — the model server
 
-Start llama.cpp exactly as for PR #64's local check: Qwen3.5-9B Q4_K_M,
-`--jinja -c 131072 -np 1 -fa on --api-key testkey`, **port 8081** (8080 is
-taken by `ApplicationWebServer`). Leave the reasoning setting at the server
-default, as on 2026-12-01. From a second window:
+Start llama.cpp as for PR #64's local check (`--jinja -c 131072 -np 1 -fa on
+--api-key testkey`, **port 8081**; 8080 is taken by `ApplicationWebServer`),
+but load **`unsloth/Qwen3.5-4B-GGUF:Q8_0`**, the model of PR #62's
+2026-10-27 run, instead of the 9B. Leave the reasoning setting at the server
+default. From a second window:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8081/health
@@ -81,17 +86,17 @@ Then press **Ctrl+C** in the `serve` window.
 
 ```powershell
 cd D:\Code\microclaw
-New-Item -ItemType Directory -Force block91f-evidence | Out-Null
-.venv\Scripts\python.exe design\91-block91f-check.py --session . > block91f-evidence\check.log 2>&1
-Get-Content block91f-evidence\check.log
-Copy-Item (Get-ChildItem *_microclaw_usage.jsonl | Sort-Object LastWriteTime | Select-Object -Last 1) block91f-evidence\
-Copy-Item (Get-ChildItem *_microclaw_history.jsonl | Sort-Object LastWriteTime | Select-Object -Last 1) block91f-evidence\
+New-Item -ItemType Directory -Force block91f-evidence-4b | Out-Null
+.venv\Scripts\python.exe design\91-block91f-check.py --session . > block91f-evidence-4b\check.log 2>&1
+Get-Content block91f-evidence-4b\check.log
+Copy-Item (Get-ChildItem *_microclaw_usage.jsonl | Sort-Object LastWriteTime | Select-Object -Last 1) block91f-evidence-4b\
+Copy-Item (Get-ChildItem *_microclaw_history.jsonl | Sort-Object LastWriteTime | Select-Object -Last 1) block91f-evidence-4b\
 ```
 
-The script prints one row per model call, with `EMPTY` marking an empty one,
+Step 4 also prints a `model` line. Check it names the 4B. The script prints one row per model call, with `EMPTY` marking an empty one,
 then L1–L3. Expected: **L1 PASS**. If the model gave an empty reply, **L2 PASS**
 and **L3 PASS**, with L2's notice count matching your O2.
 
 ## 5 — send
 
-The `block91f-evidence` folder and your answers to **O1–O3**.
+The `block91f-evidence-4b` folder and your answers to **O1–O3**.
