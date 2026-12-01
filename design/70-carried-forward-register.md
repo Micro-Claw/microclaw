@@ -241,7 +241,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R161` | [One `read_hook_log` result can take a third of a local model's context](#r161) | HIGH | SMALL |  |
 | `R162` | [`test_built_wheel_contains_the_source_tree_skill_catalog` fails intermittently](#r162) | LOW | SMALL |  |
 | `R164` | [No route to combine saved channels into a colour composite](#r164) | MEDIUM | MEDIUM |  |
-| `R165` | [A local reply with no visible text ends the turn silently and is stored empty](#r165) | LOW | SMALL |  |
+| `R165` | [A local reply with no visible text ends the turn silently and is stored empty](#r165) | MEDIUM | SMALL |  |
 
 **Demo machine**
 
@@ -3482,10 +3482,11 @@ the model" as the actual blast radius.
 **Qwen3.5-4B called a tool, got its result, then produced only reasoning; the operator saw no answer and the history kept `{"role": "assistant", "content": []}`.**
 
 - **What happened** — PR #62 demo run, 2026-10-27, `unsloth/Qwen3.5-4B-GGUF:Q8_0` at `n_ctx` 131,072: 3 of the 4 turns that reached the model ended this way, e.g. 99 output tokens against 372 reasoning characters and no `delta.content`. Turn 2's mean intensity and SNR were never shown. Qwen3.5-9B on the same machine did not do it (5 of 5 final replies had text). `_stream_one_round`'s local branch builds `blocks = []` and returns `end_turn`.
+- **Seen again with the 9B** — PR #64's local check, demo machine (A743-RIE-PC28), 2026-12-01: `Qwen3.5-9B-Q4_K_M.gguf`, llama.cpp `--jinja -c 131072 -np 1 -fa on`, reasoning effort at the server default. **2 of 3 turns** ended `end_turn` with no text and were stored as `content: []`. Both followed tool results: 31 output tokens with 60 reasoning characters, then 45 with 126. The next turn's reply answered the earlier question late. So the 9B's clean 5 of 5 on 2026-10-27 does not make this a 4B-only defect. Two sessions, a different quantisation (Q4_K_M here); the rate is not established.
 - **Why it matters** — the user is left with nothing, not even a notice; the answer may have been inside the reasoning, which is deliberately not shown or stored. Unverified: an empty assistant message in the history may be refused by the Anthropic API if the session switches model.
 - **What a fix would look like** — when a local reply ends with no text and no tool call, show a notice ("the model returned no visible reply") and do not store the empty message; consider one retry.
 - **Where** — LOCAL (a recorded stream with reasoning only).
 - **Block** — NONE.
-- **Importance** — LOW: model-dependent, and it did not stop the session being usable (operator, 2026-10-27).
+- **Importance** — MEDIUM: raised from LOW after it recurred with the 9B. The operator named it as the likely next item (2026-12-01). Originally LOW: model-dependent, and it did not stop the session being usable (operator, 2026-10-27).
 - **Effort** — SMALL
-- **Provenance** — PR #62 demo run, scored from artifacts 2026-10-27.
+- **Provenance** — PR #62 demo run, scored from artifacts 2026-10-27; recurrence from PR #64's local check, scored from artifacts 2026-12-01.
