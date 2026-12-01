@@ -180,6 +180,13 @@ All five blocks reach `main` together through PR #62.
 | 91d | `design91/91d-calibrate` | `4859ce2` (fork `main` + httpx fix) | **merged** to fork `main`, 2026-10-06 (gate 91 round 3: 9/9) |
 | 91e | `design91/91e-effort` | fork `main` `4a01af9` | **merged** to fork `main`, 2026-10-22 (check passed) |
 
+**Pre-merge Claude-path check, 2026-12-01 (demo machine, `install.bat` of PR #62
+at `611c596`, slot a).** Desktop icon, no `MICROCLAW_LLM_*` set at User, Machine
+or process level. Header: masked Anthropic key, `claude-opus-4-8`, no reasoning
+selector. A camera question (`get_system_state`) and a snap (`snap_and_analyze`,
+512 × 512) both answered without error. Usage file: 4 records, all
+`claude-opus-4-8`. Launch-health nonce matched `launcher.log`. Passed.
+
 **91a review, 2026-10-02.** Baseline at `55ccc95`: 5512 passed, 108 skipped,
 1 failed (`test_built_wheel_contains_the_source_tree_skill_catalog`, passes
 alone; ran during a network drop). Three runner turns: `f6917b3` (incomplete
