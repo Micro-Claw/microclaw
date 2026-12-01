@@ -12028,3 +12028,29 @@ EXERCISED on a pre-84e session); the operator's part was what the page showed
 and how it felt.
 
 **Counts.** `e611762`: 5562 passed, 108 skipped. Check: passed, one round.
+
+## design/91 block 91f — an empty local reply is retried once, then named (R165; PR #65)
+
+**When a gate fails to exercise its mechanism twice, measure the rate before
+running it a third time.** Two five-question rounds gave 0 empty replies in 10
+turns. Against the 2 of 3 seen earlier that looked like a change in behaviour,
+but the probe measured the 9B at 9 of 30 turns, and at that rate a clean five
+is 17% likely. The probe replays a turn that already went empty, as stored in
+its own history, through the real agent loop with the recorded tool results.
+That makes the gate's subject repeatable and needs no Micro-Manager. A gate
+whose subject is a stochastic model behaviour needs a sample sized from a
+measured rate, not from the operator's memory of it.
+
+**Prove that a fix does not change the request before suspecting it.** Diffing
+the request bodies the old and new trees send for the same conversation
+(byte-identical) took a minute and removed the one explanation that would have
+blocked the merge.
+
+**A runbook's time estimate is a literal too.** "About 5 minutes per model" was
+a guess. The 4B took ~35 minutes, because it replays a long 2026-10-27 history
+at 30–140 s per run. Derive the estimate from a measured run time, or say it is
+unmeasured.
+
+**Counts.** `22761be`: 6026 passed, 107 skipped. 7 new tests, all failing on
+`5597e2f`. CI green on both platforms (`c37aa3f`). Gate: two rounds L1 PASS,
+L2/L3 NOT EXERCISED. Probe: P1–P3 PASS on 4B and 9B.

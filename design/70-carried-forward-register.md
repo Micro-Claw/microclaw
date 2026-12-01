@@ -123,6 +123,7 @@ Rows added since the triage:
 | `R159` | `design/89` block 89a's demo run, 2026-10-19 — the M2 limbs it could not run |
 | `R160`–`R164` | `design/91`, the local OpenAI-compatible backend, 2026-10-02 to 2026-10-14 |
 | `R165` | PR #62's demo-machine run (Qwen3.5-4B, local llama.cpp), scored from artifacts 2026-10-27 |
+| `R166` | `design/91` block 91f's demo-machine probe, scored from artifacts 2026-12-01 |
 
 
 ## The work queue
@@ -241,7 +242,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R161` | [One `read_hook_log` result can take a third of a local model's context](#r161) | HIGH | SMALL |  |
 | `R162` | [`test_built_wheel_contains_the_source_tree_skill_catalog` fails intermittently](#r162) | LOW | SMALL |  |
 | `R164` | [No route to combine saved channels into a colour composite](#r164) | MEDIUM | MEDIUM |  |
-| `R165` | [A local reply with no visible text ends the turn silently and is stored empty](#r165) | MEDIUM | SMALL | **91f** |
+| ~~`R165`~~ | ~~[A local reply with no visible text ends the turn silently and is stored empty](#r165)~~ | — | — | **CLOSED 2026-12-01 by `design/91` 91f (PR #65)** |
 
 **Demo machine**
 
@@ -263,6 +264,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R143` | [A spaced timelapse keeps time worse on an idle machine than beside a busy worker](#r143) | LOW | SMALL |  |
 | `R154` | [The metrics reader's cost above ~1,300 lines/s is unmeasured on Windows](#r154) | LOW | SMALL |  |
 | `R157` | [On a slowed demo machine, a disk-following package moves MDA frames onto a ~21 ms gap](#r157) | MEDIUM | SMALL |  |
+| `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
 **M2**
@@ -3487,6 +3489,21 @@ the model" as the actual blast radius.
 - **What a fix would look like** — when a local reply ends with no text and no tool call, show a notice ("the model returned no visible reply") and do not store the empty message; consider one retry.
 - **Where** — LOCAL (a recorded stream with reasoning only).
 - **Block** — **91f** (design/91). Operator decision, 2026-12-01: retry an empty local reply once before the notice.
+- **Status** — **CLOSED 2026-12-01 by 91f (PR #65).** Empty replies are no longer stored, and the local path re-asks once and then shows the notice. Exercised live by the 91f probe: 9 of 30 9B turns and 4 of 30 4B turns went empty on the first attempt, and P1–P3 passed on both. What is left is R166.
 - **Importance** — MEDIUM: raised from LOW after it recurred with the 9B. The operator named it as the likely next item (2026-12-01). Originally LOW: model-dependent, and it did not stop the session being usable (operator, 2026-10-27).
 - **Effort** — SMALL
 - **Provenance** — PR #62 demo run, scored from artifacts 2026-10-27; recurrence from PR #64's local check, scored from artifacts 2026-12-01.
+
+
+### R166 — A second empty local reply leaves the turn with no answer
+
+**91f's re-ask recovers only about half the time on the 9B; the rest end with the notice.**
+
+- **What happened** — the 91f probe (demo machine, 2026-12-01, 30 replays of PR #64's "What is the stage position?" turn): 9 of 30 turns went empty on the first attempt. 5 recovered on the re-ask and **4 ended with "The model returned no visible reply."** The 4B (30 replays of a 2026-10-27 snap turn): 4 turns had an empty first attempt (6 empty rounds); 5 of 6 re-asks recovered and 1 run ended with the notice.
+- **Why it matters** — the operator now knows nothing came back, but still has no answer in 4 of 30 replayed 9B turns. The answer may be in the reasoning, which is deliberately not shown.
+- **What a fix would look like** — undecided. Options: a nudge message on the re-ask (91f deliberately sent the same request), a second re-ask, or a different reasoning setting. Measure any of them with `design/91-block91f-probe.py` at n=30 before and after, on the same replayed turn.
+- **Where** — DEMO (a local model; the probe needs no Micro-Manager).
+- **Block** — NONE.
+- **Importance** — MEDIUM: 4 of 30 9B turns, n=1 replay set.
+- **Effort** — SMALL
+- **Provenance** — `design/91` 91f probe, PR #65, scored from artifacts 2026-12-01.
