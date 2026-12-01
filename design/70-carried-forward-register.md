@@ -241,7 +241,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R161` | [One `read_hook_log` result can take a third of a local model's context](#r161) | HIGH | SMALL |  |
 | `R162` | [`test_built_wheel_contains_the_source_tree_skill_catalog` fails intermittently](#r162) | LOW | SMALL |  |
 | `R164` | [No route to combine saved channels into a colour composite](#r164) | MEDIUM | MEDIUM |  |
-| `R165` | [A local reply with no visible text ends the turn silently and is stored empty](#r165) | MEDIUM | SMALL |  |
+| `R165` | [A local reply with no visible text ends the turn silently and is stored empty](#r165) | MEDIUM | SMALL | **91f** |
 
 **Demo machine**
 
@@ -3486,7 +3486,7 @@ the model" as the actual blast radius.
 - **Why it matters** — the user is left with nothing, not even a notice; the answer may have been inside the reasoning, which is deliberately not shown or stored. Unverified: an empty assistant message in the history may be refused by the Anthropic API if the session switches model.
 - **What a fix would look like** — when a local reply ends with no text and no tool call, show a notice ("the model returned no visible reply") and do not store the empty message; consider one retry.
 - **Where** — LOCAL (a recorded stream with reasoning only).
-- **Block** — NONE.
+- **Block** — **91f** (design/91). Operator decision, 2026-12-01: retry an empty local reply once before the notice.
 - **Importance** — MEDIUM: raised from LOW after it recurred with the 9B. The operator named it as the likely next item (2026-12-01). Originally LOW: model-dependent, and it did not stop the session being usable (operator, 2026-10-27).
 - **Effort** — SMALL
 - **Provenance** — PR #62 demo run, scored from artifacts 2026-10-27; recurrence from PR #64's local check, scored from artifacts 2026-12-01.

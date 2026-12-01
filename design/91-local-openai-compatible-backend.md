@@ -155,6 +155,13 @@ from tool results; `unknown` relayed as `unknown`; illumination state at
 hand-off). Image tools exercised once to see the omitted-image note reach the
 model.
 
+**91f — an empty reply is retried once, then named (R165).** A round that ends
+`end_turn` with no visible text and no tool call is not appended to the
+history. On the local path it is re-asked once (operator decision,
+2026-12-01); if the retry is empty too, the turn ends with the notice "the
+model returned no visible reply". Each attempt keeps its usage record, so the
+rate stays countable after the retry hides it.
+
 ## Open questions for the operator
 
 - **Q1 — context size. Settled, 2026-10-01:** `-c 131072` with q8_0 KV and
@@ -179,6 +186,7 @@ All five blocks reach `main` together through PR #62.
 | 91c | `design91/91c-compaction` (on 91b) | `3e778b5` | **merged** `24a28b3`, 2026-10-06 (gate 91 round 2: 9/9; F3 → 91d) |
 | 91d | `design91/91d-calibrate` | `4859ce2` (fork `main` + httpx fix) | **merged** to fork `main`, 2026-10-06 (gate 91 round 3: 9/9) |
 | 91e | `design91/91e-effort` | fork `main` `4a01af9` | **merged** to fork `main`, 2026-10-22 (check passed) |
+| 91f | `design91/91f-empty-reply` | `main` `5597e2f` | in progress, 2026-12-01 |
 
 **Pre-merge Claude-path check, 2026-12-01 (demo machine, `install.bat` of PR #62
 at `611c596`, slot a).** Desktop icon, no `MICROCLAW_LLM_*` set at User, Machine
