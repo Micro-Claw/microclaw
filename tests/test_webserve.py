@@ -770,12 +770,12 @@ def test_prompt_passes_the_session_model_through(session, client, monkeypatch):
         seen.update(ctrl=ctrl, guard=guard, model=model, messages=messages)
         yield {"type": "done", "reply": "ok"}
 
-    session.model = "claude-opus-4-8"
+    session.model = "claude-opus-5-5"
     monkeypatch.setattr(webserve, "run_agent_iter", fake)
     client.post("/api/prompt", json={"message": "hi"})
     assert seen["ctrl"] is session.ctrl
     assert seen["guard"] is session.guard
-    assert seen["model"] == "claude-opus-4-8"
+    assert seen["model"] == "claude-opus-5-5"
     # The generator gets the session's own list, not a copy — a turn abandoned
     # mid-flight must still leave its completed rounds in the history.
     assert seen["messages"] is session.history
@@ -1370,14 +1370,14 @@ def test_serve_wires_confirm_and_flushes_startup_banner(monkeypatch):
 @pytest.fixture
 def no_model_fetch(monkeypatch):
     """GET /api/model calls known_models(), which would hit the real API."""
-    monkeypatch.setattr(webserve, "known_models", lambda: ["claude-opus-4-8", "claude-haiku-4-5-20251001"])
+    monkeypatch.setattr(webserve, "known_models", lambda: ["claude-opus-5-5", "claude-haiku-4-5-20251001"])
 
 
 def test_get_model_reports_the_resolved_model_and_suggestions(client, no_model_fetch, monkeypatch):
     monkeypatch.delenv("MICROCLAW_MODEL", raising=False)
     body = client.get("/api/model").json()
     assert body["model"] == body["default"]        # session.model is None
-    assert "claude-opus-4-8" in body["available"]
+    assert "claude-opus-5-5" in body["available"]
     assert body["editable"] is True
 
 

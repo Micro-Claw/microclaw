@@ -10,7 +10,7 @@ by the full path on a managed Windows install (see
 |---|---|---|
 | `--safety-config PATH` | the reviewed per-user profile | Hardware-limits file enforced before every tool call. Must carry `reviewed: true`, whether it's the default or an explicit path. |
 | `--port N` | `4827` | ZMQ port to reach the running Micro-Manager instance. Match the port set in **Tools → Options**. |
-| `--model ID` | `$MICROCLAW_MODEL` or `claude-opus-4-8` | Anthropic model id. The `MICROCLAW_MODEL` environment variable overrides the built-in default; `--model` overrides both. |
+| `--model ID` | `$MICROCLAW_MODEL` or `claude-opus-5-5` | Anthropic model id. The `MICROCLAW_MODEL` environment variable overrides the built-in default; `--model` overrides both. |
 | `--profile` / `--no-profile` | off | cProfile the session and print stats on exit. |
 | `--save-history` / `--no-save-history` | on | Write the conversation to a timestamped `*_microclaw_history.jsonl` file, and confirmations to its `*_confirmations.jsonl` sibling. |
 | `--history-retention-days N` | keep everything | Opt in to deleting transcripts older than N days from the working directory at startup. Each deletion is printed. |

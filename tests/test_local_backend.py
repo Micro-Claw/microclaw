@@ -476,3 +476,19 @@ def test_export_is_identical_for_anthropic_and_local_replies(monkeypatch, tmp_pa
     bad_script = (tmp_path / "bad.py").read_text(encoding="utf-8")
     assert "core.set_exposure" not in bad_script
     assert "SKIPPED: set_exposure" in bad_script
+
+
+def test_claude_thinking_blocks_are_not_sent_to_a_local_model():
+    """A history that ran on Claude carries thinking blocks; the local wire has
+    no slot for them and must not refuse the history because of them."""
+    history = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": "sig"},
+            {"type": "redacted_thinking", "data": "opaque"},
+            {"type": "text", "text": "done"},
+        ]},
+    ]
+    body = agent._local_request_body(history, [], [], "m", False)
+    assistant = [m for m in body["messages"] if m["role"] == "assistant"]
+    assert assistant == [{"role": "assistant", "content": "done"}]
