@@ -771,7 +771,7 @@
         live.push({ role: "user", content: [{ type: "tool_result",
           tool_use_id: ev.tool_use_id, content: ev.content, is_error: ev.is_error }] });
         break;
-      case "retry": toast(ev.service + " unavailable — retrying in " + ev.delay + "s…"); break;
+      case "retry": toast(ev.message ?? (ev.service + " unavailable — retrying in " + ev.delay + "s…")); break;
       case "compaction": {
         const seconds = ev.expected_rebuild_seconds == null
           ? "time unknown (no measured prefill rate yet)"

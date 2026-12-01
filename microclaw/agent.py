@@ -1221,7 +1221,8 @@ def _read_local_stream(response, base, model, iteration, usage_sink, store=None,
         if choice.get("finish_reason"):
             finish = choice["finish_reason"]
 
-    blocks = [{"type": "text", "text": "".join(text)}] if text else []
+    visible_text = "".join(text)
+    blocks = [{"type": "text", "text": visible_text}] if text else []
     for item in calls.values():
         if not item["id"]:
             item["id"] = "call_" + uuid.uuid4().hex
@@ -1281,6 +1282,7 @@ def _read_local_stream(response, base, model, iteration, usage_sink, store=None,
             "output_tokens": usage.get("completion_tokens"),
             "cache_read_input_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
             "reasoning_characters": reasoning_length,
+            "text_characters": len(visible_text),
             "reasoning_effort": reasoning_effort,
         }
         record.update({
@@ -1412,10 +1414,24 @@ def run_agent_iter(
         yield {"type": "round_start", "iteration": iteration}
 
         try:
-            response = yield from _stream_one_round(
-                messages, system_blocks, model, tool_schemas, context_provider,
-                iteration=iteration, usage_sink=usage_sink,
-            )
+            for attempt in range(2):
+                response = yield from _stream_one_round(
+                    messages, system_blocks, model, tool_schemas, context_provider,
+                    iteration=iteration, usage_sink=usage_sink,
+                )
+                if response.stop_reason != "end_turn" or any(
+                    block.type == "tool_use" or (block.type == "text" and block.text.strip())
+                    for block in response.content
+                ):
+                    break
+                if attempt or not llm_base_url():
+                    yield {"type": "error", "message": "The model returned no visible reply."}
+                    return
+                if _cancelled(cancel):
+                    _unwind_cancel(messages, on_message)
+                    yield {"type": "cancelled", "reason": CANCEL_REASON}
+                    return
+                yield {"type": "retry", "message": "The model returned no visible reply; asking once more."}
         except Exception as e:
             # A failed API call must not strand its attempted prompt in the
             # model-facing history. The append-only audit deliberately retains
@@ -1595,11 +1611,14 @@ def run_agent(
         elif event["type"] == "cancelled":
             reply = event["reason"]
         elif event["type"] == "retry":
-            service = f"{event.get('service', 'API')}"
-            print(
-                f"{service} unavailable — retrying in {event['delay']}s "
-                f"(attempt {event['attempt']}/{len(_RETRY_DELAYS)})..."
-            )
+            if "message" in event:
+                print(event["message"])
+            else:
+                service = event.get("service", "API")
+                print(
+                    f"{service} unavailable — retrying in {event['delay']}s "
+                    f"(attempt {event['attempt']}/{len(_RETRY_DELAYS)})..."
+                )
         elif event["type"] == "compaction":
             seconds = event.get("expected_rebuild_seconds")
             cost = f"about {seconds:.1f}s" if seconds is not None else "time unknown (no measured prefill rate yet)"

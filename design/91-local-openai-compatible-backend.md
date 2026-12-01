@@ -155,6 +155,13 @@ from tool results; `unknown` relayed as `unknown`; illumination state at
 hand-off). Image tools exercised once to see the omitted-image note reach the
 model.
 
+**91f — an empty reply is retried once, then named (R165).** A round that ends
+`end_turn` with no visible text and no tool call is not appended to the
+history. On the local path it is re-asked once (operator decision,
+2026-12-01); if the retry is empty too, the turn ends with the notice "the
+model returned no visible reply". Each attempt keeps its usage record, so the
+rate stays countable after the retry hides it.
+
 ## Open questions for the operator
 
 - **Q1 — context size. Settled, 2026-10-01:** `-c 131072` with q8_0 KV and
@@ -179,6 +186,7 @@ All five blocks reach `main` together through PR #62.
 | 91c | `design91/91c-compaction` (on 91b) | `3e778b5` | **merged** `24a28b3`, 2026-10-06 (gate 91 round 2: 9/9; F3 → 91d) |
 | 91d | `design91/91d-calibrate` | `4859ce2` (fork `main` + httpx fix) | **merged** to fork `main`, 2026-10-06 (gate 91 round 3: 9/9) |
 | 91e | `design91/91e-effort` | fork `main` `4a01af9` | **merged** to fork `main`, 2026-10-22 (check passed) |
+| 91f | `design91/91f-empty-reply` | `main` `5597e2f` | implemented `22761be`, PR #65; check round 1 (9B): L1 PASS, L2/L3 NOT EXERCISED (5/5 turns had text); check: L1 PASS twice, retry not exercised (0/10 live turns); probe: P1–P3 PASS on 4B and 9B (9/30 9B turns empty first) — PR #65 |
 
 **Pre-merge Claude-path check, 2026-12-01 (demo machine, `install.bat` of PR #62
 at `611c596`, slot a).** Desktop icon, no `MICROCLAW_LLM_*` set at User, Machine
@@ -518,3 +526,53 @@ for the first switched reply (rebuild plus generation; the notice covers the
 rebuild only), ~20 s and <15 s for the later ones. E1: the control showed
 Server default.
 
+## 91f — an empty reply is retried once, then named (R165)
+
+A round that ends `end_turn` with no visible text and no tool call is not
+appended, on either path. On the local path, the same messages are sent once
+more (operator decision, 2026-12-01). An empty second answer, or the first one
+on the Claude path, ends the turn with the `error` "The model returned no visible
+reply." The existing `retry` event gained an optional `message` field. Each local
+usage record carries `text_characters`, so empties stay countable after the
+retry hides them.
+
+**Review.** Two runner turns. `721678c` passed but cached the request body in an
+out-parameter threaded through two functions, and it announced the retry before
+checking cancel. `22761be` is a plain second call. The old and new trees send
+**byte-identical** request bodies for the same conversation, so 91f changes
+nothing a model sees until a reply is empty. Full suite: **6026 passed, 107
+skipped**. All 7 new tests fail on `5597e2f`. CI green on Ubuntu and Windows
+(`c37aa3f`).
+
+**Gate, two rounds: retry never exercised.** `91-block91f-check.md`, five live
+questions each: 9B (`20261201_153527_867447`) and 4B
+(`20261201_154310_219280`) both gave L1 PASS, and **0 empty replies in 10
+turns**. So L2/L3 were NOT EXERCISED.
+
+**Probe: retry exercised on both models.** `91-block91f-probe.py` replays a turn
+that went empty, as stored before 91f, 30 times through `run_agent_iter` against
+the live server, returning the recorded tool results. Demo machine, 2026-12-01,
+same `llama serve` flags as the gate (`--jinja -c 131072 -np 1 -fa on`),
+server-default reasoning:
+
+| | 4B Q8_0, `20261027_153907_713434` (snap question) | 9B Q4_K_M, `20261201_143950_405670` ("What is the stage position?") |
+|---|---|---|
+| turns with an empty first attempt | 4 of 30 (6 of 63 rounds) | **9 of 30** (9 of 65 rounds) |
+| re-ask recovered | 5 of 6 | 5 of 9 |
+| ended with the notice | 1 run | **4 runs** |
+| P1 / P2 / P3 | PASS | PASS |
+
+The counts reconcile from the per-run rows (calls − re-asks = rounds; empties =
+first attempts + empty re-asks), and again from both `runs.jsonl` files by
+event:
+- every empty first attempt has exactly one re-ask, in the same round;
+- each 91f `retry` event carries exactly the stated message;
+- every notice is the last event of a run whose final round was empty twice;
+- every other run ends `done` with text;
+- no `text_characters` is missing.
+Two 9B runs (17, 27) also carry the pre-existing back-off retry
+(`Local server`, 5 s, attempt 1), a transient server error, not 91f's re-ask. At the 9B's measured 30% per turn, five live
+turns come back clean 17% of the time (0.7⁵), so the gate's 0/5 is not
+evidence the rate dropped. The 4B's 3 of 4 on 2026-10-27 is n=4 from a different
+session, and that difference is not attributed. The re-ask leaves **4 of 30**
+9B turns without an answer → R166.
