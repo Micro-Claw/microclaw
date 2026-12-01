@@ -186,7 +186,7 @@ All five blocks reach `main` together through PR #62.
 | 91c | `design91/91c-compaction` (on 91b) | `3e778b5` | **merged** `24a28b3`, 2026-10-06 (gate 91 round 2: 9/9; F3 → 91d) |
 | 91d | `design91/91d-calibrate` | `4859ce2` (fork `main` + httpx fix) | **merged** to fork `main`, 2026-10-06 (gate 91 round 3: 9/9) |
 | 91e | `design91/91e-effort` | fork `main` `4a01af9` | **merged** to fork `main`, 2026-10-22 (check passed) |
-| 91f | `design91/91f-empty-reply` | `main` `5597e2f` | in progress, 2026-12-01 |
+| 91f | `design91/91f-empty-reply` | `main` `5597e2f` | implemented `22761be`; demo-machine check `design/91-block91f-check.md` owed |
 
 **Pre-merge Claude-path check, 2026-12-01 (demo machine, `install.bat` of PR #62
 at `611c596`, slot a).** Desktop icon, no `MICROCLAW_LLM_*` set at User, Machine
