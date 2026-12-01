@@ -911,7 +911,8 @@ ask afterwards, in the same reply. Never re-ask a stored topic."""
 
 
 def _stream_one_round(messages, system_blocks, model, tool_schemas,
-                      context_provider=None, iteration=0, usage_sink=None):
+                      context_provider=None, iteration=0, usage_sink=None, *,
+                      local_payload=None):
     """One model call, streamed.
 
     Yields `text_delta` events as the prose arrives; returns the final Message —
@@ -928,7 +929,8 @@ def _stream_one_round(messages, system_blocks, model, tool_schemas,
         try:
             if llm_base_url():
                 return (yield from _stream_local_round(messages, system_blocks, model, tool_schemas,
-                                                       context_provider, iteration, usage_sink))
+                                                       context_provider, iteration, usage_sink,
+                                                       payload=local_payload))
             model_messages = (
                 context_provider(messages) if context_provider is not None else messages
             )
@@ -1221,7 +1223,8 @@ def _read_local_stream(response, base, model, iteration, usage_sink, store=None,
         if choice.get("finish_reason"):
             finish = choice["finish_reason"]
 
-    blocks = [{"type": "text", "text": "".join(text)}] if text else []
+    visible_text = "".join(text)
+    blocks = [{"type": "text", "text": visible_text}] if visible_text else []
     for item in calls.values():
         if not item["id"]:
             item["id"] = "call_" + uuid.uuid4().hex
@@ -1281,6 +1284,7 @@ def _read_local_stream(response, base, model, iteration, usage_sink, store=None,
             "output_tokens": usage.get("completion_tokens"),
             "cache_read_input_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
             "reasoning_characters": reasoning_length,
+            "text_characters": len(visible_text),
             "reasoning_effort": reasoning_effort,
         }
         record.update({
@@ -1301,39 +1305,42 @@ def _read_local_stream(response, base, model, iteration, usage_sink, store=None,
 
 
 def _stream_local_round(messages, system_blocks, model, tool_schemas,
-                        context_provider, iteration, usage_sink):
+                        context_provider, iteration, usage_sink, *, payload=None):
     base = llm_base_url()
     reasoning_effort = os.environ.get(LOCAL_REASONING_EFFORT_ENV) or None
-    vision = _local_vision_enabled(base)
     store = getattr(context_provider, "__self__", None)
-    compactions_before = getattr(store, "compaction_count", 0)
-    model_messages = context_provider(messages) if context_provider else messages
-    if getattr(store, "compaction_count", 0) > compactions_before:
-        before = getattr(store, "last_pre_compaction_estimated_tokens", None)
-        after = getattr(store, "last_estimated_tokens", None)
-        # The system+tools prefix stays cached, so the history after the new
-        # checkpoint is what the server re-processes: that is the store's own
-        # post-compaction estimate, already text-only-aware for images.
-        rebuild_tokens = round(after * (getattr(store, "local_estimate_ratio", None) or 1.0))
-        yield {"type": "compaction", "estimated_tokens": after,
-               "before_tokens": before, "after_tokens": after,
-               "rebuild_tokens": rebuild_tokens,
-               "expected_rebuild_seconds": (rebuild_tokens / _local_prefill_rate
-                                            if _local_prefill_rate else None),
-               "prefill_tokens_per_second": _local_prefill_rate,
-               "message": "Predicted time covers the rebuild only; the model then thinks before replying."}
-    elif getattr(store, "last_compaction_declined", False):
-        yield {"type": "compaction_declined",
-               "estimated_tokens": getattr(store, "last_estimated_tokens", None),
-               "high_water_tokens": getattr(store, "high_water_tokens", None),
-               "threshold_tokens": getattr(store, "local_context_ceiling", None)
-                   or getattr(store, "high_water_tokens", None),
-               "message": "Conversation history is above the compaction threshold; "
-                          "recent turns cannot be folded yet, so this request is being sent as is. "
-                          "Any predicted time covers the rebuild only; the model then thinks before replying."}
-    payload = _local_request_body(
-        model_messages, system_blocks, tool_schemas, model, vision
-    )
+    if payload is None:
+        payload = {}
+    if not payload:
+        vision = _local_vision_enabled(base)
+        compactions_before = getattr(store, "compaction_count", 0)
+        model_messages = context_provider(messages) if context_provider else messages
+        if getattr(store, "compaction_count", 0) > compactions_before:
+            before = getattr(store, "last_pre_compaction_estimated_tokens", None)
+            after = getattr(store, "last_estimated_tokens", None)
+            # The system+tools prefix stays cached, so the history after the new
+            # checkpoint is what the server re-processes: that is the store's own
+            # post-compaction estimate, already text-only-aware for images.
+            rebuild_tokens = round(after * (getattr(store, "local_estimate_ratio", None) or 1.0))
+            yield {"type": "compaction", "estimated_tokens": after,
+                   "before_tokens": before, "after_tokens": after,
+                   "rebuild_tokens": rebuild_tokens,
+                   "expected_rebuild_seconds": (rebuild_tokens / _local_prefill_rate
+                                                if _local_prefill_rate else None),
+                   "prefill_tokens_per_second": _local_prefill_rate,
+                   "message": "Predicted time covers the rebuild only; the model then thinks before replying."}
+        elif getattr(store, "last_compaction_declined", False):
+            yield {"type": "compaction_declined",
+                   "estimated_tokens": getattr(store, "last_estimated_tokens", None),
+                   "high_water_tokens": getattr(store, "high_water_tokens", None),
+                   "threshold_tokens": getattr(store, "local_context_ceiling", None)
+                       or getattr(store, "high_water_tokens", None),
+                   "message": "Conversation history is above the compaction threshold; "
+                              "recent turns cannot be folded yet, so this request is being sent as is. "
+                              "Any predicted time covers the rebuild only; the model then thinks before replying."}
+        payload.update(_local_request_body(
+            model_messages, system_blocks, tool_schemas, model, vision
+        ))
     headers = {}
     key = os.environ.get(LLM_API_KEY_ENV)
     if key:
@@ -1411,11 +1418,27 @@ def run_agent_iter(
             return
         yield {"type": "round_start", "iteration": iteration}
 
+        local_payload = {} if llm_base_url() else None
         try:
-            response = yield from _stream_one_round(
-                messages, system_blocks, model, tool_schemas, context_provider,
-                iteration=iteration, usage_sink=usage_sink,
-            )
+            for attempt in range(2 if local_payload is not None else 1):
+                response = yield from _stream_one_round(
+                    messages, system_blocks, model, tool_schemas, context_provider,
+                    iteration=iteration, usage_sink=usage_sink, local_payload=local_payload,
+                )
+                if response.stop_reason != "end_turn" or any(
+                    block.type == "tool_use" or (block.type == "text" and block.text.strip())
+                    for block in response.content
+                ):
+                    break
+                if local_payload is None or attempt:
+                    yield {"type": "error", "message": "The model returned no visible reply."}
+                    return
+                # Reuse the payload even if the first response recalibrated compaction.
+                yield {"type": "retry", "message": "The model returned no visible reply; asking once more."}
+                if _cancelled(cancel):
+                    _unwind_cancel(messages, on_message)
+                    yield {"type": "cancelled", "reason": CANCEL_REASON}
+                    return
         except Exception as e:
             # A failed API call must not strand its attempted prompt in the
             # model-facing history. The append-only audit deliberately retains
@@ -1595,11 +1618,14 @@ def run_agent(
         elif event["type"] == "cancelled":
             reply = event["reason"]
         elif event["type"] == "retry":
-            service = f"{event.get('service', 'API')}"
-            print(
-                f"{service} unavailable — retrying in {event['delay']}s "
-                f"(attempt {event['attempt']}/{len(_RETRY_DELAYS)})..."
-            )
+            if "message" in event:
+                print(event["message"])
+            else:
+                service = event.get("service", "API")
+                print(
+                    f"{service} unavailable — retrying in {event['delay']}s "
+                    f"(attempt {event['attempt']}/{len(_RETRY_DELAYS)})..."
+                )
         elif event["type"] == "compaction":
             seconds = event.get("expected_rebuild_seconds")
             cost = f"about {seconds:.1f}s" if seconds is not None else "time unknown (no measured prefill rate yet)"

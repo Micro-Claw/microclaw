@@ -633,6 +633,62 @@ class TestRunAgentIter:
         assert [e["type"] for e in events] == ["round_start", "text_delta", "done"]
         assert events[-1]["reply"] == "hello there"
 
+    @pytest.mark.parametrize("text", [None, " \t\n"])
+    def test_empty_anthropic_reply_ends_with_notice(self, text, mock_ctrl, guard, monkeypatch):
+        monkeypatch.delenv("MICROCLAW_LLM_BASE_URL", raising=False)
+        response = text_response(text)
+        if text is None:
+            response.content = []
+        client = make_mock_client([response])
+        messages, audited = [], []
+        with patch("microclaw.agent._get_client", return_value=client):
+            events = list(run_agent_iter("go", mock_ctrl, guard, messages,
+                                         on_message=audited.append))
+
+        assert events[-1] == {"type": "error", "message": "The model returned no visible reply."}
+        assert client.messages.stream.call_count == 1
+        assert not any(e["type"] == "retry" for e in events)
+        assert messages == audited == [{"role": "user", "content": "go"}]
+
+    def test_empty_anthropic_reply_after_tools_survives_compaction(
+        self, mock_ctrl, guard, monkeypatch,
+    ):
+        from microclaw.conversation import AuditLog, ConversationStore
+
+        monkeypatch.delenv("MICROCLAW_LLM_BASE_URL", raising=False)
+        store = ConversationStore(AuditLog(None, enabled=False),
+                                  high_water_tokens=1000, low_water_tokens=700)
+        messages = [
+            message
+            for index in range(3)
+            for message in (
+                {"role": "user", "content": f"Earlier prompt {index}"},
+                {"role": "assistant", "content": [{"type": "text", "text": "old " * 1200}]},
+            )
+        ]
+        empty = text_response("")
+        empty.content = []
+        client = make_mock_client([
+            tool_use_response("get_system_state", {}, call_id="c1"),
+            empty,
+            text_response("next reply"),
+        ])
+        with patch("microclaw.agent._get_client", return_value=client):
+            list(run_agent_iter("go", mock_ctrl, guard, messages,
+                                context_provider=store.model_messages))
+            list(run_agent_iter("next", mock_ctrl, guard, messages,
+                                context_provider=store.model_messages))
+
+        request = client.messages.stream.call_args.kwargs["messages"]
+        assert [m["role"] for m in request[-3:]] == ["assistant", "user", "user"]
+        assert store.compaction_count > 0
+        assert api_history_is_valid(request)
+        assert request[-2]["content"][0]["tool_use_id"] == "c1"
+        assert request[-1]["content"] == [{
+            "type": "text", "text": "next", "cache_control": {"type": "ephemeral", "ttl": "1h"},
+        }]
+        assert messages[-2]["content"] == "next"
+
     def test_tool_use_precedes_its_result(self, mock_ctrl, guard):
         scripted = [tool_use_response("get_system_state", {}, call_id="c1"),
                     text_response("done")]

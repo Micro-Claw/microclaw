@@ -1,4 +1,5 @@
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -195,6 +196,85 @@ def test_recorded_text_and_length_finish_reasons(monkeypatch):
                     content = "".join(b.text for b in stop.value.content if b.type == "text")
                     assert content and "".join(deltas) == content
                 break
+
+
+def test_empty_local_reply_retries_same_round(monkeypatch):
+    captured = install(monkeypatch, ["stream_reasoning_only", "stream_text_reply"])
+    messages, audited, usage = [], [], []
+    contexts = []
+
+    def context_provider(history):
+        contexts.append(list(history))
+        return history
+
+    events = list(agent.run_agent_iter(
+        "go", None, None, messages, max_iterations=1, on_message=audited.append,
+        usage_sink=usage.append, context_provider=context_provider,
+    ))
+
+    assert [e for e in events if e["type"] == "retry"] == [{
+        "type": "retry", "message": "The model returned no visible reply; asking once more.",
+    }]
+    assert len(captured) == 2 and captured[0] == captured[1]
+    assert contexts == [[{"role": "user", "content": "go"}]]
+    reply = "".join(e["text"] for e in events if e["type"] == "text_delta")
+    assert reply.strip()
+    assert events[-1] == {"type": "done", "reply": reply}
+    assert messages == audited
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[-1]["content"][0].text == reply
+    assert [r["text_characters"] for r in usage] == [0, len(reply)]
+    assert [r["iteration"] for r in usage] == [0, 0]
+
+
+def test_empty_local_reply_twice_ends_with_notice(monkeypatch):
+    captured = install(monkeypatch, ["stream_reasoning_only"] * 2)
+    messages, audited = [], []
+    events = list(agent.run_agent_iter("go", None, None, messages, on_message=audited.append))
+
+    assert len(captured) == 2
+    assert [e["type"] for e in events] == ["round_start", "retry", "error"]
+    assert events[-1]["message"] == "The model returned no visible reply."
+    assert messages == audited == [{"role": "user", "content": "go"}]
+
+
+def test_empty_local_reply_after_tools_preserves_next_request(monkeypatch):
+    captured = install(monkeypatch, [
+        "stream_tool_calls", "stream_reasoning_only", "stream_reasoning_only",
+        "stream_text_reply",
+    ])
+    monkeypatch.setattr(agent, "execute_tool", lambda *args, **kwargs: '{"ok": true}')
+    messages = []
+    first = list(agent.run_agent_iter("go", None, None, messages))
+    second = list(agent.run_agent_iter("next", None, None, messages))
+
+    assert [m["role"] for m in messages] == ["user", "assistant", "user", "user", "assistant"]
+    assert first[-1] == {"type": "error", "message": "The model returned no visible reply."}
+    assert second[-1]["type"] == "done" and second[-1]["reply"].strip()
+    assert len(captured) == 4 and captured[1] == captured[2]
+    assistant, *results, prompt = captured[3]["messages"][2:]
+    assert assistant["role"] == "assistant"
+    assert results == [
+        {"role": "tool", "tool_call_id": call["id"], "content": '{"ok": true}'}
+        for call in assistant["tool_calls"]
+    ]
+    assert len(results) == 2
+    assert prompt == {"role": "user", "content": "next"}
+
+
+def test_empty_local_reply_retry_can_be_cancelled(monkeypatch):
+    captured = install(monkeypatch, "stream_reasoning_only")
+    cancel = threading.Event()
+    messages = []
+    events = []
+    for event in agent.run_agent_iter("go", None, None, messages, cancel=cancel):
+        events.append(event)
+        if event["type"] == "retry":
+            cancel.set()
+
+    assert events[-1]["type"] == "cancelled"
+    assert len(captured) == 1
+    assert messages == [{"role": "user", "content": "go"}]
 
 
 def test_props_and_models_are_recorded(monkeypatch):
