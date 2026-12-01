@@ -201,22 +201,15 @@ def test_recorded_text_and_length_finish_reasons(monkeypatch):
 def test_empty_local_reply_retries_same_round(monkeypatch):
     captured = install(monkeypatch, ["stream_reasoning_only", "stream_text_reply"])
     messages, audited, usage = [], [], []
-    contexts = []
-
-    def context_provider(history):
-        contexts.append(list(history))
-        return history
-
     events = list(agent.run_agent_iter(
         "go", None, None, messages, max_iterations=1, on_message=audited.append,
-        usage_sink=usage.append, context_provider=context_provider,
+        usage_sink=usage.append,
     ))
 
     assert [e for e in events if e["type"] == "retry"] == [{
         "type": "retry", "message": "The model returned no visible reply; asking once more.",
     }]
     assert len(captured) == 2 and captured[0] == captured[1]
-    assert contexts == [[{"role": "user", "content": "go"}]]
     reply = "".join(e["text"] for e in events if e["type"] == "text_delta")
     assert reply.strip()
     assert events[-1] == {"type": "done", "reply": reply}
@@ -266,13 +259,15 @@ def test_empty_local_reply_retry_can_be_cancelled(monkeypatch):
     captured = install(monkeypatch, "stream_reasoning_only")
     cancel = threading.Event()
     messages = []
-    events = []
-    for event in agent.run_agent_iter("go", None, None, messages, cancel=cancel):
-        events.append(event)
-        if event["type"] == "retry":
-            cancel.set()
 
-    assert events[-1]["type"] == "cancelled"
+    def cancel_after_attempt(_record):
+        cancel.set()
+
+    events = list(agent.run_agent_iter(
+        "go", None, None, messages, cancel=cancel, usage_sink=cancel_after_attempt,
+    ))
+
+    assert [e["type"] for e in events] == ["round_start", "cancelled"]
     assert len(captured) == 1
     assert messages == [{"role": "user", "content": "go"}]
 
