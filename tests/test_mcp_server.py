@@ -15,6 +15,7 @@ from microclaw import agent
 
 LAUNCHER = r"""
 import builtins
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -31,6 +32,13 @@ from microclaw.safety import SafetyConstraints
 
 case, directory = sys.argv[1:]
 directory = Path(directory)
+os.environ["XDG_DATA_HOME"] = str(directory / "data")
+os.environ["LOCALAPPDATA"] = str(directory / "data")
+from microclaw import mcp_cards, mcp_server
+mcp_server.JOB_WAIT_S = 2 if case == "cancel" else 0.3
+mcp_server.CARD_HANDSHAKE_TIMEOUT_S = 0.8 if case == "handshake" else 8
+if case == "visible-timeout":
+    mcp_cards.CONFIRM_TIMEOUT_S = 0.75
 path = directory / "bounds.yaml"
 knowledge_manager.KNOWLEDGE_PATH = directory / "knowledge.yaml"
 knowledge_manager.KNOWLEDGE_PATH.write_text("samples: {test_sample: {medium: water}}", encoding="utf-8")
@@ -93,6 +101,8 @@ session_startup.connect_live_rig = controller_factory
 session_startup.validate_live_rig = validate_rig
 
 def state(ctrl, guard):
+    with (directory / "state-reads").open("a") as stream:
+        stream.write("state\n")
     return {"x_um": 12.5}
 
 def snap(ctrl, guard):
@@ -100,16 +110,24 @@ def snap(ctrl, guard):
     subprocess.run([sys.executable, "-c", "print('child stdout noise')"], check=True)
     return image_content({"mean_intensity": 0.0}, np.zeros((4, 4), dtype=np.uint8))
 
-def slow_execute(name, arguments, ctrl, guard, *, cancel):
-    if name != "run_mda":
-        return real_execute(name, arguments, ctrl, guard, cancel=cancel)
+def slow_mda(ctrl, guard):
+    with (directory / "acquisition-calls").open("a") as stream:
+        stream.write("run_mda\n")
+    tools._emit_acquisition_diagnostic(
+        {"type": "acquisition_progress", "frames_accounted": 1,
+         "dataset_path": "test-acquisition"}, lifecycle=True, acknowledge=True,
+    )
     (directory / "call-started").touch()
-    if cancel.wait(10):
-        (directory / "cancel-seen").touch()
-        until = time.monotonic() + 10
-        while not (directory / "release-worker").exists() and time.monotonic() < until:
-            time.sleep(0.01)
-    return '{"status": "worker returned"}'
+    cancel = tools._ACQUISITION_EVENT_CONTEXT.cancel
+    until = time.monotonic() + 10
+    while not (directory / "release-worker").exists() and time.monotonic() < until:
+        if cancel.is_set():
+            (directory / "cancel-seen").touch()
+        time.sleep(0.01)
+    (directory / "worker-ended").touch()
+    outcome = "cancelled" if cancel.is_set() and case == "cancel" else "completed"
+    return {"outcome": outcome}
+
 
 def export(ctrl, guard, **kwargs):
     (directory / "export-called").touch()
@@ -118,30 +136,46 @@ def export(ctrl, guard, **kwargs):
 tools.TOOL_REGISTRY["get_system_state"] = state
 tools.TOOL_REGISTRY["export_session_script"] = export
 tools.TOOL_REGISTRY["snap_and_analyze"] = snap
+tools.TOOL_REGISTRY["run_mda"] = slow_mda
 real_execute = tools.execute_tool
-tools.execute_tool = slow_execute
+
+def count_execute(name, *args, **kwargs):
+    with (directory / "dispatches").open("a") as stream:
+        stream.write(name + "\n")
+    return real_execute(name, *args, **kwargs)
+
+tools.execute_tool = count_execute
 sys.argv = ["microclaw", "--port", "9876", "--safety-config", str(path), "mcp"]
 main()
 """
 
 
 @asynccontextmanager
-async def _client(tmp_path, case="ready", *, errors=None):
-    from mcp import ClientSession, StdioServerParameters
+async def _client(tmp_path, case="ready", *, errors=None, name="test-host", ui=False,
+                  cwd=None):
+    from mcp import ClientSession, StdioServerParameters, types
     from mcp.client.stdio import stdio_client
 
     async def on_message(message):
         if errors is not None and isinstance(message, Exception):
             errors.append(str(message))
 
+    async def on_elicitation(*args):
+        (tmp_path / "elicitation-called").touch()
+        raise AssertionError("MCP requested elicitation")
+
     params = StdioServerParameters(
         command=sys.executable,
         args=["-c", LAUNCHER, case, str(tmp_path)],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=cwd or Path(__file__).resolve().parents[1],
     )
-    with (tmp_path / "stderr.log").open("w+", encoding="utf-8") as stderr:
+    with (tmp_path / f"{name}.stderr.log").open("a", encoding="utf-8") as stderr:
         async with stdio_client(params, errlog=stderr) as (read, write):
-            async with ClientSession(read, write, message_handler=on_message) as client:
+            async with ClientSession(
+                read, write, message_handler=on_message, elicitation_callback=on_elicitation,
+                client_info=types.Implementation(name=name, version="1"),
+                extensions={"io.modelcontextprotocol/ui": {}} if ui else None,
+            ) as client:
                 yield client
 
 
@@ -171,14 +205,18 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
                 assert "Call microclaw_start first" in init.instructions
                 assert len(init.instructions) < 1000
                 tools = (await client.list_tools()).tools
-                assert {tool.name for tool in tools} == {"microclaw_start", *(s["name"] for s in TOOLS)}
+                assert {tool.name for tool in tools} == {
+                    "microclaw_start", "microclaw_wait", "microclaw_jobs", "microclaw_stop",
+                    "microclaw_answer", "microclaw_card_status", "microclaw_card_event",
+                    *(s["name"] for s in TOOLS),
+                }
                 assert all("cache_control" not in tool.model_dump() for tool in tools)
                 text = (await client.call_tool("microclaw_start")).content[0].text
                 assert text.startswith("You are MicroClaw")
                 assert "test_sample" in text
                 assert "this rig's profile is incomplete" in text
                 assert "Test publisher skill discovery" in text
-                assert "This host cannot show" in text
+                assert "Only the person can answer" in text
                 assert '## Current system state\n\n{"x_um": 12.5}' in text
                 assert (await client.call_tool("microclaw_start")).content[0].text == text
                 assert [prompt.name for prompt in (await client.list_prompts()).prompts] == ["start"]
@@ -193,7 +231,7 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
                 assert not errors, f"Non-JSON-RPC stdout: {errors}"
 
     asyncio.run(run())
-    stderr = (tmp_path / "stderr.log").read_text(encoding="utf-8")
+    stderr = (tmp_path / "test-host.stderr.log").read_text(encoding="utf-8")
     assert "python stdout noise" in stderr
     assert "child stdout noise" in stderr
 
@@ -210,7 +248,9 @@ def test_startup_failures_allow_handshake(tmp_path, case, diagnostic, action, co
         with anyio.fail_after(20):
             async with _client(tmp_path, case) as client:
                 assert (await client.initialize()).server_info.name == "MicroClaw"
-                assert [tool.name for tool in (await client.list_tools()).tools] == ["microclaw_start"]
+                assert [tool.name for tool in (await client.list_tools()).tools] == [
+                    "microclaw_start", "microclaw_answer", "microclaw_card_status", "microclaw_card_event",
+                ]
                 text = (await client.call_tool("microclaw_start")).content[0].text
                 assert diagnostic in text
                 assert action in text
@@ -248,11 +288,18 @@ def test_confirmation_declines_without_input(tmp_path):
                 assert "User declined to save" in payload["error"]
                 assert "This host cannot show a MicroClaw confirmation" in payload["confirmation"]
                 assert "`microclaw serve`" in payload["confirmation"]
+                assert "test-host" in payload["confirmation"]
                 assert "should_not_save" not in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")
 
     asyncio.run(run())
-    stderr = (tmp_path / "stderr.log").read_text(encoding="utf-8")
-    assert "Declined confirmation (knowledge): Save knowledge samples/should_not_save" in stderr
+    stderr = (tmp_path / "test-host.stderr.log").read_text(encoding="utf-8")
+    assert "Confirmation audit:" in stderr
+    assert not (tmp_path / "elicitation-called").exists()
+    record, = _audit_records(tmp_path)
+    assert record["decision"].startswith("declined:")
+    assert record["kind"] == "knowledge"
+    assert record["job_id"]
+    assert record["tool_call"]["name"] == "save_knowledge"
 
 
 def test_mcp_does_not_register_shortcut_pause(tmp_path):
@@ -265,28 +312,263 @@ def test_mcp_does_not_register_shortcut_pause(tmp_path):
     assert not (tmp_path / "pause-registered").exists()
 
 
-def test_host_cancel_sets_event_and_waits_for_worker(tmp_path):
-    async def wait_for_marker(name):
-        while not (tmp_path / name).exists():
-            await anyio.sleep(0.01)
+def _payload(result):
+    assert not result.is_error, result
+    return json.loads(result.content[0].text)
 
+
+def _audit_records(directory):
+    return [
+        json.loads(line)
+        for path in directory.rglob("*_confirmations.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+async def _marker(directory, name):
+    while not (directory / name).exists():
+        await anyio.sleep(0.01)
+
+
+SAVE = {"category": "samples", "key": "new_sample", "value": {"medium": "oil"}}
+
+
+async def _issue_card(client):
+    initial = _payload(await client.call_tool("save_knowledge", SAVE))
+    assert initial["status"] == "awaiting_confirmation"
+    assert "microclaw_wait" in initial["message"]
+    job = {"job_id": initial["job_id"]}
+    result = await client.call_tool("microclaw_wait", job)
+    assert _payload(result)["status"] == "awaiting_confirmation"
+    card = result.structured_content
+    nonce = card["nonce"]
+    assert all(nonce not in block.text for block in result.content if block.type == "text")
+    return job, {"card_id": card["card_id"]}, nonce
+
+
+async def _finish(client, job):
+    while True:
+        result = _payload(await client.call_tool("microclaw_wait", job))
+        if result.get("status") != "running":
+            return result
+
+
+@pytest.mark.parametrize("wait_request", [False, True])
+def test_host_cancel_sets_event_and_worker_keeps_running(tmp_path, wait_request):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "cancel") as client:
+                await client.initialize()
+                call = asyncio.create_task(client.call_tool("run_mda"))
+                await _marker(tmp_path, "call-started")
+                if wait_request:
+                    job_id = _payload(await call)["job_id"]
+                    call = asyncio.create_task(client.call_tool("microclaw_wait", {"job_id": job_id}))
+                    await anyio.sleep(0.05)
+                call.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await call
+                await _marker(tmp_path, "cancel-seen")
+                running = _payload(await client.call_tool("microclaw_jobs"))["active"]
+                try:
+                    assert running["stop_requested"]
+                    assert running["stop_honoured"] is None
+                    assert not (tmp_path / "worker-ended").exists()
+                    blocked = _payload(await client.call_tool("get_system_state"))
+                    assert blocked["job_id"] == running["job_id"]
+                finally:
+                    (tmp_path / "release-worker").touch()
+                finished = await _finish(client, {"job_id": running["job_id"]})
+                assert finished["stop_honoured"] is True
+                assert (tmp_path / "worker-ended").exists()
+
+    asyncio.run(run())
+
+
+def test_running_job_wait_admission_progress_and_restart(tmp_path):
+    async def run():
+        progress = []
+
+        async def record_progress(count, total, message):
+            progress.append(json.loads(message))
+
+        with anyio.fail_after(20):
+            async with _client(tmp_path) as client:
+                await client.initialize()
+                await client.call_tool("microclaw_start")
+                running = _payload(await client.call_tool("run_mda", progress_callback=record_progress))
+                assert running["status"] == "running"
+                assert running["progress"]["frames_accounted"] == 1
+                assert progress[0]["frames_accounted"] == 1
+                job = {"job_id": running["job_id"]}
+                blocked = _payload(await client.call_tool("get_system_state"))
+                assert job["job_id"] in blocked["error"]
+                devices = _payload(await client.call_tool("save_knowledge", {
+                    "category": "devices", "key": "filter", "value": {"kind": "optical_path_position_map"},
+                }))
+                assert devices["job_id"] == job["job_id"]
+                knowledge = await client.call_tool("get_knowledge", {"category": "samples"})
+                assert "test_sample" in knowledge.content[0].text
+                start = await client.call_tool("microclaw_start")
+                assert '"x_um": 12.5' in start.content[0].text
+                dispatches = (tmp_path / "dispatches").read_text()
+                waiter = asyncio.create_task(client.call_tool("microclaw_wait", job))
+                with anyio.fail_after(0.24):
+                    await anyio.sleep(0.04)
+                    assert not waiter.done()
+                    (tmp_path / "release-worker").touch()
+                    assert _payload(await waiter) == {"outcome": "completed"}
+                stopped = _payload(await client.call_tool("microclaw_stop", job))
+                assert stopped["status"] == "finished"
+                assert stopped.get("stop_honoured") is not True
+                assert (tmp_path / "dispatches").read_text() == dispatches
+                assert (tmp_path / "state-reads").read_text().splitlines() == ["state"]
+                assert (tmp_path / "acquisition-calls").read_text().splitlines() == ["run_mda"]
+            async with _client(tmp_path) as restarted:
+                await restarted.initialize()
+                state = _payload(await restarted.call_tool("microclaw_jobs"))
+                assert state["active"] is None
+                assert state["last_finished"]["job_id"] == job["job_id"]
+                assert state["last_finished"]["status"] == "recovered"
+                assert state["last_finished"]["progress"]["dataset_path"] == "test-acquisition"
+
+    asyncio.run(run())
+    assert not list(tmp_path.rglob("*_history.jsonl"))
+
+
+def test_stop_reports_when_worker_finishes_without_honouring_it(tmp_path):
     async def run():
         with anyio.fail_after(20):
             async with _client(tmp_path) as client:
                 await client.initialize()
-                call = asyncio.create_task(client.call_tool("run_mda"))
-                await wait_for_marker("call-started")
-                call.cancel()  # The SDK sends notifications/cancelled over stdio.
-                with pytest.raises(asyncio.CancelledError):
-                    await call
-                await wait_for_marker("cancel-seen")
-                next_call = asyncio.create_task(client.call_tool("get_system_state"))
-                try:
-                    await client.send_ping()
-                    assert not next_call.done()
-                finally:
-                    (tmp_path / "release-worker").touch()
-                result = await next_call
-                assert json.loads(result.content[0].text) == {"x_um": 12.5}
+                running = _payload(await client.call_tool("run_mda"))
+                job = {"job_id": running["job_id"]}
+                stop = asyncio.create_task(client.call_tool("microclaw_stop", job))
+                await _marker(tmp_path, "cancel-seen")
+                (tmp_path / "release-worker").touch()
+                stopped = _payload(await stop)
+                assert stopped["status"] == "finished"
+                assert stopped["stop_requested"] is True
+                assert stopped["stop_honoured"] is False
+                assert (tmp_path / "worker-ended").exists()
 
     asyncio.run(run())
+
+
+def test_transport_eof_does_not_stop_job(tmp_path, monkeypatch):
+    from mcp.client import stdio
+    from mcp.shared.exceptions import MCPError
+
+    processes = []
+    spawn = stdio._create_platform_compatible_process
+
+    async def capture_process(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(stdio, "_create_platform_compatible_process", capture_process)
+
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "cancel") as client:
+                await client.initialize()
+                await client.list_tools()
+                call = asyncio.create_task(client.call_tool("run_mda"))
+                await _marker(tmp_path, "call-started")
+                process, = processes
+                await process.stdin.aclose()
+                await anyio.sleep(0.1)
+                (tmp_path / "release-worker").touch()
+                try:
+                    result = await call
+                except MCPError as exc:
+                    assert "Connection closed" in str(exc)
+                else:
+                    assert _payload(result) == {"outcome": "completed"}
+                await _marker(tmp_path, "worker-ended")
+                assert not (tmp_path / "cancel-seen").exists()
+
+    asyncio.run(run())
+
+
+def test_confirmation_visible_and_answered_through_second_process(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, ui=True) as model, _client(
+                tmp_path, "missing", name="claude-ai", cwd=tmp_path,
+            ) as app:
+                await model.initialize()
+                await app.initialize()
+                listed = {tool.name: tool for tool in (await model.list_tools()).tools}
+                for tool in ("microclaw_answer", "microclaw_card_status", "microclaw_card_event"):
+                    assert listed[tool].meta["ui"]["visibility"] == ["app"]
+                uri = listed["microclaw_wait"].meta["ui"]["resourceUri"]
+                resource, = (await app.read_resource(uri)).contents
+                assert resource.mime_type == "text/html;profile=mcp-app"
+                assert "microclaw_card_status" in resource.text
+
+                job, card, nonce = await _issue_card(model)
+                answer = {**card, "nonce": nonce, "approve": True}
+                assert "error" in _payload(await model.call_tool("microclaw_answer", answer))
+                stored, = tmp_path.rglob(f'{card["card_id"]}.json')
+                assert nonce not in stored.read_text()
+                assert "error" in _payload(await app.call_tool("microclaw_answer", answer))
+                event = {**card, "event": "tool_result_received"}
+                assert _payload(await app.call_tool("microclaw_card_event", event))["visible"]
+                assert _payload(await app.call_tool("microclaw_answer", answer)) == {"decision": "approved"}
+                assert "error" not in await _finish(model, job)
+                restored = _payload(await app.call_tool("microclaw_card_status", card))
+                assert restored["decision"] == "approved"
+                assert "error" in _payload(await app.call_tool("microclaw_answer", answer))
+                record, = _audit_records(tmp_path)
+                assert record["job_id"] == job["job_id"]
+                assert record["tool_call"] == {"name": "save_knowledge", "arguments": SAVE}
+                assert record["decision"] == "approved"
+
+    asyncio.run(run())
+    assert "new_sample" in (tmp_path / "knowledge.yaml").read_text()
+    assert not (tmp_path / "elicitation-called").exists()
+
+
+@pytest.mark.parametrize("resolution", ["stop", "handshake", "code", "code-event", "visible-timeout"])
+def test_confirmation_declined_and_late_click_refused(tmp_path, resolution):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, resolution, ui=True) as model, _client(
+                tmp_path, resolution, name="claude-ai",
+            ) as app:
+                await model.initialize()
+                await app.initialize()
+                job, card, nonce = await _issue_card(model)
+                if resolution in {"stop", "visible-timeout"}:
+                    _payload(await app.call_tool("microclaw_card_event", {
+                        **card, "event": "tool_result_received",
+                    }))
+                if resolution == "stop":
+                    stopped = _payload(await model.call_tool("microclaw_stop", job))
+                    assert stopped["stop_honoured"] is True
+                elif resolution == "code":
+                    _payload(await model.call_tool("microclaw_card_status", card))
+                elif resolution == "code-event":
+                    _payload(await model.call_tool("microclaw_card_event", {
+                        **card, "event": "tool_result_received",
+                    }))
+                result = await _finish(model, job)
+                assert "User declined" in result["error"]
+                reason = {"stop": "stopped", "handshake": "did not appear",
+                          "code": "Code tab", "code-event": "Code tab",
+                          "visible-timeout": "timeout"}[resolution]
+                assert reason in result["confirmation"]
+                before = _payload(await app.call_tool("microclaw_card_status", card))["decision"]
+                assert reason in before
+                click = await app.call_tool("microclaw_answer", {**card, "nonce": nonce, "approve": True})
+                assert "error" in _payload(click)
+                after = _payload(await app.call_tool("microclaw_card_status", card))["decision"]
+                assert before == after
+                record, = _audit_records(tmp_path)
+                assert record["job_id"] == job["job_id"]
+                assert record["decision"] == after
+
+    asyncio.run(run())
+    assert "new_sample" not in (tmp_path / "knowledge.yaml").read_text()
