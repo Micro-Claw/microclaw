@@ -1,6 +1,7 @@
 """design/92 block 92b demo-machine gate: jobs, Stop and confirmation cards.
 
-Stdlib + the gate venv's microclaw (only to find the workspace). It launches
+Stdlib + the gate venv's microclaw (to find the workspace) and ndstorage (to
+count the frames each dataset saved — B4-B7 score from disk, not the result). It launches
 `microclaw mcp` the way Claude Desktop does, **twice**: a "model" process that
 declares the MCP Apps extension, and a "card" process whose client name is
 `claude-ai`, which is the shape probe 2 measured. Every stdout line of every
@@ -171,6 +172,30 @@ def pending(p: dict) -> bool:
     return p.get("status") in ("running", "awaiting_confirmation")
 
 
+def frames_saved(final: dict) -> tuple[int | None, int | None, str]:
+    """(frames on disk, frames the result reports, dataset path).
+
+    Disk is the evidence. run_timelapse's result reports no frame count at all
+    (only inter-frame gaps), so a limb that read a reported field scored None.
+    """
+    prog = final.get("progress") or {}
+    path = final.get("dataset_path") or prog.get("dataset_path") or ""
+    reported = next((v for v in (final.get("frames_acquired"), final.get("frames_accounted"),
+                                 prog.get("frames_accounted")) if isinstance(v, int)), None)
+    disk = None
+    if path and (Path(path) / "NDTiff.index").exists():
+        import contextlib
+        import io
+        from ndstorage import Dataset
+        with contextlib.redirect_stdout(io.StringIO()):   # ndstorage prints progress
+            ds = Dataset(path)
+            try:
+                disk = len(ds.get_image_coordinates_list())
+            finally:
+                ds.close()
+    return disk, reported, path
+
+
 class Gate:
     def __init__(self, cmd, out: Path, data: Path):
         self.cmd, self.out, self.data = cmd, out, data
@@ -306,14 +331,16 @@ class Gate:
             start = text_of(model.call("microclaw_start"))
             final = self.until_done(model, job)
             total_s = time.monotonic() - t0
-            frames = final.get("frames_acquired", final.get("frames_accounted"))
+            disk, reported, _ = frames_saved(final)
             ok = (p.get("status") == "running" and job in json.dumps(blocked)
                   and "error" not in offline and "## Current system state" in start
-                  and "error" not in final and frames == LONG_TIMELAPSE["n_frames"])
+                  and "error" not in final and disk == LONG_TIMELAPSE["n_frames"]
+                  and reported in (None, disk))
             limb(name, "PASS" if ok else "FAIL",
                  f"first reply {p.get('status')} at {first_s:.1f} s; bridge call during job: "
                  f"{json.dumps(blocked)[:90]}; knowledge ran={'error' not in offline}; "
-                 f"frames={frames} of {LONG_TIMELAPSE['n_frames']}; total {total_s:.1f} s; "
+                 f"frames on disk={disk} of {LONG_TIMELAPSE['n_frames']} (reported {reported}); "
+                 f"total {total_s:.1f} s; "
                  f"progress notifications={len(model.progress)}")
         except Exception as exc:
             limb(name, "FAIL", repr(exc))
@@ -347,15 +374,22 @@ class Gate:
                     model.call("microclaw_stop", {"job_id": job}))
             stop_s = time.monotonic() - t0
             planned = args.get("n_frames") or args["settings"]["n_frames"]
-            frames = final.get("frames_accounted", final.get("frames_acquired"))
+            disk, reported, path = frames_saved(final)
+            if disk is None:
+                disk, reported, path = frames_saved(status)
             honoured = status.get("stop_honoured")
             if not requested:
                 limb(name, "NOT EXERCISED", f"job ended before Stop: {json.dumps(final)[:160]}")
                 return
-            # Score the report's truth, not the outcome: honoured iff fewer frames.
-            truthful = honoured is (isinstance(frames, int) and frames < planned)
+            if disk is None:
+                # Without a count there is nothing to score the report against.
+                limb(name, "NOT EXERCISED", f"no dataset to count at {path!r}; reported {reported}")
+                return
+            # Score the report's truth, not the outcome: honoured iff fewer frames
+            # on disk, and a reported count must agree with the disk.
+            truthful = honoured is (disk < planned) and reported in (None, disk)
             limb(name, "PASS" if truthful else "FAIL",
-                 f"stop_honoured={honoured}; frames={frames} of {planned}; "
+                 f"stop_honoured={honoured}; frames on disk={disk} of {planned} (reported {reported}); "
                  f"ended {stop_s:.1f} s after Stop; outcome={final.get('outcome')}")
         except Exception as exc:
             limb(name, "FAIL", repr(exc))

@@ -44,26 +44,43 @@ def progress(frames, planned, path):
         {"type": "acquisition_progress", "frames_accounted": frames,
          "frames_planned": planned, "dataset_path": path}, lifecycle=True, acknowledge=True)
 
+import numpy as np
+from ndstorage import NDTiffDataset
+
+def dataset(save_dir, name):
+    # A real NDTiff dataset at <save_dir>/<name>_1, as the real tools write:
+    # the gate counts frames from disk, not from the result.
+    return NDTiffDataset(dataset_path=save_dir, name=name, writable=True, summary_metadata={})
+
 def run_timelapse(ctrl, guard, n_frames, interval_s, save_dir, name="t", exposure_ms=None, **kw):
     # Like the real wait loop: Stop is not polled (R65/R01).
+    ds = dataset(save_dir, name)
     for k in range(n_frames):
         time.sleep(interval_s)
-        progress(k + 1, n_frames, f"{save_dir}/{name}")
-    return {"status": "done", "frames_planned": n_frames, "frames_acquired": n_frames}
+        ds.put_image({"time": k}, np.zeros((8, 8), np.uint16), {})
+        progress(k + 1, n_frames, ds.path)
+    ds.finish()
+    # The real result's shape: no frame count, only the gaps between frames.
+    return {"status": "Timelapse complete.", "dataset_path": ds.path,
+            "inter_frame_gap_summary": {"count": max(n_frames - 1, 0)}}
 
 def run_mda(ctrl, guard, settings, analysis=None):
     if not tools.CONFIRM_FN("RUN MMSTUDIO MDA:\nfake", kind="acquisition"):
         return {"error": "User declined the MDA."}
     cancel = tools._ACQUISITION_EVENT_CONTEXT.cancel
     n = settings["n_frames"]
+    ds = dataset(settings["save_dir"], settings.get("name", "mda"))
     frames = 0
     while frames < n and not cancel.is_set():
         time.sleep(0.01)
+        ds.put_image({"time": frames}, np.zeros((8, 8), np.uint16), {})
         frames += 1
         if frames % 50 == 0:
-            progress(frames, n, settings["save_dir"])
+            progress(frames, n, ds.path)
+    ds.finish()
     outcome = "cancelled" if frames < n else "completed"
-    return {"status": "MMStudio MDA " + outcome + ".", "outcome": outcome, "frames_accounted": frames}
+    return {"status": "MMStudio MDA " + outcome + ".", "outcome": outcome,
+            "dataset_path": ds.path, "frames_accounted": frames}
 
 tools.TOOL_REGISTRY["get_system_state"] = lambda ctrl, guard: {"exposure_ms": 10}
 tools.TOOL_REGISTRY["run_timelapse"] = run_timelapse
