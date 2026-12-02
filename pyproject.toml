@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]
 ilastik = [
     "h5py>=3.10",
 ]

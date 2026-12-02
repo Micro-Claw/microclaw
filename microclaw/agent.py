@@ -266,6 +266,19 @@ def known_models() -> list[str]:
             _known_models = []
     return _known_models
 
+_KNOWLEDGE_SAVE_GUIDANCE = (
+    "- When you learn a non-obvious fact during a session — a device's physical role, a\n"
+    "  sample's imaging requirements, a preferred parameter set — offer to save it:\n"
+    "  \"Want me to save that to your knowledge base for future sessions?\"\n"
+    "  Only call save_knowledge after the user confirms.\n"
+)
+_CODE_CONFIRMATION_GUIDANCE = (
+    " generate_and_save_hook's blocking code prompt "
+    "fires only when advisory lint has findings; a lint-clean hook saves without "
+    "that prompt. save_knowledge always asks for confirmation in code before writing "
+    "an entry. Either code prompt can return a user-declined result.\n"
+)
+
 SYSTEM_PROMPT = (
     "You are MicroClaw, an AI assistant that can control a Micro-Manager microscope.\n"
     "Your job is to help the microscopist running the microscope achieve their goals.\n"
@@ -613,10 +626,7 @@ SYSTEM_PROMPT = (
     "User knowledge base:\n"
     "- When working with a named sample or an unfamiliar device, call get_knowledge to\n"
     "  recall stored profiles and device notes before issuing tool calls.\n"
-    "- When you learn a non-obvious fact during a session — a device's physical role, a\n"
-    "  sample's imaging requirements, a preferred parameter set — offer to save it:\n"
-    "  \"Want me to save that to your knowledge base for future sessions?\"\n"
-    "  Only call save_knowledge after the user confirms.\n"
+    f"{_KNOWLEDGE_SAVE_GUIDANCE}"
     "- Never rely solely on the knowledge base for device state; verify with\n"
     "  list_device_properties or get_system_state, as the microscope configuration may "
     "differ.\n"
@@ -753,10 +763,8 @@ SYSTEM_PROMPT = (
     "microclaw tools.\n"
     "- Never save or run a hook (generated or provided) without explicit user "
     "confirmation. Showing the full source and asking for explicit confirmation is "
-    "your own duty on every hook save. generate_and_save_hook's blocking code prompt "
-    "fires only when advisory lint has findings; a lint-clean hook saves without "
-    "that prompt. save_knowledge always asks for confirmation in code before writing "
-    "an entry. Either code prompt can return a user-declined result.\n"
+    "your own duty on every hook save."
+    f"{_CODE_CONFIRMATION_GUIDANCE}"
     ""
 )
 
@@ -848,11 +856,23 @@ def _unwind_cancel(messages: list[dict], on_message=None, result=CANCEL_RESULT) 
                 on_message(message)
 
 
-def _system_blocks(*, setup_mode: bool = False) -> list[dict[str, Any]]:
+def _system_blocks(*, setup_mode: bool = False, host: bool = False) -> list[dict[str, Any]]:
+    prompt = SYSTEM_PROMPT
+    if host:
+        prompt = prompt.replace(
+            _KNOWLEDGE_SAVE_GUIDANCE,
+            "- When you learn a non-obvious fact worth keeping, offer to save it "
+            "and direct the user to `microclaw serve` to confirm the write.\n",
+        ).replace(
+            _CODE_CONFIRMATION_GUIDANCE,
+            " This host cannot show MicroClaw's built-in confirmations, so every "
+            "such request is declined. Use `microclaw serve` for any step requiring "
+            "one. Lint-clean hook saves still require explicit user consent in chat.\n",
+        )
     blocks: list[dict[str, Any]] = [
         {
             "type": "text",
-            "text": SYSTEM_PROMPT,
+            "text": prompt,
             "cache_control": {"type": "ephemeral", "ttl": "1h"},
         }
     ]
@@ -880,10 +900,20 @@ def _system_blocks(*, setup_mode: bool = False) -> list[dict[str, Any]]:
         blocks.append({
             "type": "text",
             "text": RIG_INTERVIEW_PROMPT.format(
-                topics="\n".join(f"  - {topic}" for topic in gaps)
+                topics="\n".join(f"  - {topic}" for topic in gaps),
+                save_guidance=(
+                    "To record answered topics, direct the user to `microclaw serve` "
+                    "to confirm each write using the exact topic name below as the rig key."
+                    if host else _RIG_INTERVIEW_SAVE_GUIDANCE
+                ),
             ),
         })
     return blocks
+
+
+_RIG_INTERVIEW_SAVE_GUIDANCE = """Save each answered topic with save_knowledge(category="rig", key=<topic>),
+using the topic name below **exactly** as the key. An answer stored under any
+other key leaves the topic open and it will be asked again next session."""
 
 
 RIG_INTERVIEW_PROMPT = """## Interview the operator — this rig's profile is incomplete
@@ -899,9 +929,7 @@ get_pixel_size and list_devices — and get_emu_configuration if this rig has an
 EMU plugin — then ask only about what those could not tell you. A few topics at
 a time, in the operator's language, and let them skip any of them.
 
-Save each answered topic with save_knowledge(category="rig", key=<topic>),
-using the topic name below **exactly** as the key. An answer stored under any
-other key leaves the topic open and it will be asked again next session.
+{save_guidance}
 
 Topics still open:
 {topics}
