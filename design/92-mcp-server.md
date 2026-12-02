@@ -234,12 +234,23 @@ serve.
 - **Images.** Image results the loop already produces (base64 + MIME,
   `image_analysis.py:539–563`) become MCP `ImageContent`. Their structured text
   is kept as well, because export reads it.
-- **Export.** It reads `records=` the way the agent loop builds them, and matches
-  each `tool_use` to its `tool_result` by id (`agent.py:1490–1536`). The server
-  writes one record per call, holding the call's **final** outcome: never a
-  `running` snapshot, and never a `wait` as a call of its own.
-- **One process, one record.** An export covers every conversation the process
-  served, and the script header says so. Separate ids are kept for diagnostics.
+- **No conversation transcript under MCP** (operator decision, 2026-12-02).
+  The host keeps the conversation, so the server writes no `_history.jsonl`.
+  Serve's other records are not chat history, and the host cannot replace
+  them: the call record that export reads, the acquisition diagnostics
+  (`_acquisitions.jsonl`, the pending-acquisition record), and the confirmation
+  audit. The server keeps all three. The diagnostics and the audit belong to
+  92b (D4, D3), and the call record belongs to 92d.
+- **Export refuses over MCP until 92d** (operator decision, 2026-12-02).
+  `export_session_script` is still listed, but an MCP call returns a reason
+  naming `microclaw serve`. An export from an empty record would give the user
+  a script that leaves out the run. Serve's export is unchanged.
+- **Export in 92d.** It reads `records=` the way the agent loop builds them,
+  and matches each `tool_use` to its `tool_result` by id
+  (`agent.py:1490–1536`). The server writes one record per call, holding the
+  call's **final** outcome: never a `running` snapshot, and never a `wait` as
+  a call of its own. One process makes one record, so an export covers every
+  conversation the process served, and the script header says so.
 
 ## Blocks
 
@@ -261,7 +272,7 @@ guard. A long acquisition can outlast the host's 140 s until 92b adds jobs, and
 - Nothing but JSON-RPC on stdout.
 - A config that refuses startup gets the setup diagnostic.
 
-**92b — lifecycle.** D3 and D4, with export through D5. Found in 92a: `run_mda`'s schema still describes the browser Stop button, so it needs host-neutral wording once Stop works over MCP. Tests drive the real
+**92b — lifecycle.** D3 and D4, with D5's diagnostics and audit records. Found in 92a: `run_mda`'s schema still describes the browser Stop button, so it needs host-neutral wording once Stop works over MCP. Tests drive the real
 stdio server with the `mcp` SDK client:
 - no elicitation
 - a call longer than 100 s
@@ -278,7 +289,11 @@ Demo-machine gate:
 - Desktop's Stop during a wait, and `microclaw_stop`, on Studio MDA (it stops)
   and on a timelapse (it reports that it did not)
 - disconnect and restart
-- export
+
+**92d — export over MCP.** D5's call record, and `export_session_script`
+reads it instead of refusing. Demo-machine gate: a snap and a short timelapse
+over MCP, then an exported script that runs standalone, with the same checks
+serve's export gates use.
 
 **92c — install and update.** `microclaw-mcp.cmd`, Desktop registration (all
 three config locations) and Claude Code registration, removal, the extras in both
@@ -297,3 +312,4 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | written 2026-12-02; awaiting the demo-machine run |
 | 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
+| 92d | — | — | — | after 92b (export over MCP; refuses until then) |

@@ -111,7 +111,12 @@ def slow_execute(name, arguments, ctrl, guard, *, cancel):
             time.sleep(0.01)
     return '{"status": "worker returned"}'
 
+def export(ctrl, guard, **kwargs):
+    (directory / "export-called").touch()
+    return {"script": "must not be reached over MCP"}
+
 tools.TOOL_REGISTRY["get_system_state"] = state
+tools.TOOL_REGISTRY["export_session_script"] = export
 tools.TOOL_REGISTRY["snap_and_analyze"] = snap
 real_execute = tools.execute_tool
 tools.execute_tool = slow_execute
@@ -214,6 +219,20 @@ def test_startup_failures_allow_handshake(tmp_path, case, diagnostic, action, co
     asyncio.run(run())
     assert (tmp_path / "connected").exists() == connected
     assert (tmp_path / "validated").exists() == validated
+
+
+def test_export_session_script_refuses_over_mcp(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path) as client:
+                await client.initialize()
+                result = await client.call_tool("export_session_script", {})
+                payload = json.loads(result.content[0].text)
+                assert "not available over MCP" in payload["error"]
+                assert "`microclaw serve`" in payload["error"]
+
+    asyncio.run(run())
+    assert not (tmp_path / "export-called").exists(), "the export tool ran over MCP"
 
 
 def test_confirmation_declines_without_input(tmp_path):

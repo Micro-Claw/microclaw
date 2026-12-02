@@ -21,6 +21,14 @@ INSTRUCTIONS = (
     "Call microclaw_start first in each conversation to get MicroClaw's operating "
     "guidance and current microscope state. Call it again to refresh that context."
 )
+# design/92: export reads the session's tool-call records, which this server
+# does not keep yet (its own block). Refused rather than published broken: an
+# export from an empty record would hand the user a script that omits the run.
+EXPORT_REFUSED = (
+    "export_session_script is not available over MCP yet: this server does not "
+    "keep the session record the export is built from. Use `microclaw serve` to "
+    "export a standalone script."
+)
 CONFIRMATION_DECLINED = (
     "This host cannot show a MicroClaw confirmation yet, so it was declined. "
     "Use `microclaw serve` for this step."
@@ -121,6 +129,8 @@ async def _serve(args, stdin, stdout):
             raise ValueError(f"{name} is unavailable. Call {START_TOOL} for the startup diagnostic.")
         if name != START_TOOL and name not in schemas:
             raise ValueError(f"Unknown tool {name!r}.")
+        if name == "export_session_script":
+            return json.dumps({"error": EXPORT_REFUSED})
 
         cancel = threading.Event()
         async with lock:
