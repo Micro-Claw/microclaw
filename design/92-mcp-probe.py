@@ -196,7 +196,10 @@ async def probe_wait(ctx: Context, seconds: int = 240, progress: bool = False) -
             if progress:
                 await ctx.report_progress(round(elapsed), seconds,
                                           f"probe: {round(elapsed)} of {seconds} s")
-            log("wait_tick", tick=tick, elapsed_s=round(elapsed, 1), progress_sent=progress)
+            # report_progress is a no-op without a token: Desktop Chat sent none
+            # (2026-12-02), and logging `progress` alone read as "sent".
+            log("wait_tick", tick=tick, elapsed_s=round(elapsed, 1),
+                progress_sent=progress and host.get("progress_token") is not None)
     except anyio.get_cancelled_exc_class():
         log("wait_end", outcome="cancelled by host", elapsed_s=round(time.perf_counter() - t, 1))
         raise
