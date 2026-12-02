@@ -54,7 +54,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.utilities.types import Image
 from mcp_types import CallToolResult, TextContent
 
-PROBE_VERSION = "92-probe-2"
+PROBE_VERSION = "92-probe-2b"
 WORDS = ["amber", "basalt", "cobalt", "dahlia", "ember", "fjord", "garnet", "heron",
          "indigo", "juniper", "kestrel", "lichen", "marlin", "nectar", "osprey",
          "quartz", "raven", "saffron", "tundra", "walnut"]
@@ -278,7 +278,47 @@ async def probe_description(ctx: Context) -> str:
 
 CARD_URI = "ui://microclaw-probe/card.html"
 CARD_MIME = "text/html;profile=mcp-app"   # ext-apps spec 2026-01-26: MUST
-CARDS: dict[str, dict] = {}               # card_id -> {summary, nonce, decision}
+
+# Cards live on disk, never in this process's memory. Round 1 on the demo
+# machine (2026-12-02) measured why: Desktop runs one server process for the
+# model's calls and a *second* for the card's own tools/call, so a card issued
+# by one was "unknown" to the process its click reached. A card is
+# <id>.json (summary, nonce); its decision is <id>.decision, created with
+# exclusive-create so exactly one answer wins across processes.
+_CARD_DIR: Path | None = None
+
+
+def _card_dir() -> Path:
+    global _CARD_DIR
+    if _CARD_DIR is None:   # selftest, or a run with no --log
+        import tempfile
+        _CARD_DIR = Path(tempfile.mkdtemp(prefix="microclaw-probe-cards-"))
+    _CARD_DIR.mkdir(parents=True, exist_ok=True)
+    return _CARD_DIR
+
+
+def _card_load(card_id: str) -> dict | None:
+    if not card_id.isalnum():
+        return None
+    try:
+        card = json.loads((_card_dir() / f"{card_id}.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    try:
+        card["decision"] = (_card_dir() / f"{card_id}.decision").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        card["decision"] = None
+    return card
+
+
+def _card_decide(card_id: str, decision: str) -> bool:
+    """True if this call recorded the decision; False if one already existed."""
+    try:
+        with (_card_dir() / f"{card_id}.decision").open("x", encoding="utf-8") as f:
+            f.write(decision)
+        return True
+    except FileExistsError:
+        return False
 
 # The nested key is the spec's; the flat one is its deprecated alias. Both are
 # sent so a host that reads only the old key still renders the card -- which of
@@ -334,9 +374,25 @@ CARD_HTML = r"""<!doctype html>
     if (!sc || !sc.card_id) { diag("tool-result without structuredContent: " + JSON.stringify(result).slice(0, 400)); report("result_without_structured", JSON.stringify(result).slice(0, 400)); return; }
     card = sc;
     document.getElementById("summary").textContent = sc.summary;
-    document.getElementById("yes").disabled = false;
-    document.getElementById("no").disabled = false;
     report("tool_result_received", "card " + sc.card_id);
+    // Desktop rebuilds the card when it scrolls back into view (round 1, C9),
+    // so the page cannot remember its outcome: ask the server before enabling.
+    request("tools/call", { name: "probe_card_status", arguments: { card_id: sc.card_id } })
+      .then(function (r) {
+        var text = (r && r.content && r.content[0] && r.content[0].text) || "";
+        if (/: (approved|declined)\./.test(text)) {
+          document.getElementById("outcome").textContent = text;
+          report("restored_decided", text);
+        } else {
+          document.getElementById("yes").disabled = false;
+          document.getElementById("no").disabled = false;
+        }
+      })
+      .catch(function (e) {   // the server still refuses a second answer
+        diag("status on load failed: " + e.message);
+        document.getElementById("yes").disabled = false;
+        document.getElementById("no").disabled = false;
+      });
   }
   function answer(approve) {
     document.getElementById("yes").disabled = true;
@@ -416,7 +472,8 @@ async def probe_card(ctx: Context, summary: str = "PROBE ONLY: approve a pretend
     """
     card_id = secrets.token_hex(3)
     nonce = secrets.token_urlsafe(18)
-    CARDS[card_id] = {"summary": summary, "nonce": nonce, "decision": None}
+    (_card_dir() / f"{card_id}.json").write_text(
+        json.dumps({"summary": summary, "nonce": nonce}), encoding="utf-8")
     log("card_issued", card_id=card_id, nonce=nonce, summary=summary, **_host(ctx))
     return CallToolResult(
         content=[TextContent(type="text", text=(
@@ -432,16 +489,16 @@ async def probe_card(ctx: Context, summary: str = "PROBE ONLY: approve a pretend
 @server.tool(meta=APP_ONLY_META)
 async def probe_answer(ctx: Context, card_id: str, nonce: str, approve: bool, caller: str = "") -> str:
     """App-only: the card's buttons call this. Not for the model."""
-    card = CARDS.get(card_id)
+    card = _card_load(card_id)
+    decision = "approved" if approve else "declined"
     if card is None:
         verdict = "refused: unknown card"
     elif not secrets.compare_digest(nonce, card["nonce"]):
         verdict = "refused: wrong nonce"
-    elif card["decision"] is not None:
-        verdict = f"refused: already {card['decision']}"
+    elif card["decision"] is not None or not _card_decide(card_id, decision):
+        verdict = f"refused: already {_card_load(card_id)['decision']}"
     else:
-        card["decision"] = "approved" if approve else "declined"
-        verdict = card["decision"]
+        verdict = decision
     log("answer", card_id=card_id, approve=approve, caller=caller, verdict=verdict,
         nonce_given=nonce, **_host(ctx))
     if verdict.startswith("refused"):
@@ -459,11 +516,11 @@ async def probe_card_event(ctx: Context, card_id: str, event: str, detail: str =
 @server.tool()
 async def probe_card_status(ctx: Context, card_id: str) -> str:
     """Report whether the person has answered a confirmation card, and how."""
-    card = CARDS.get(card_id)
+    card = _card_load(card_id)
     decision = None if card is None else card["decision"]
     log("card_status", card_id=card_id, known=card is not None, decision=decision, **_host(ctx))
     if card is None:
-        return f"No card {card_id} in this server process."
+        return f"No card {card_id}."
     return f"Card {card_id}: {decision or 'still waiting for the person'}."
 
 
@@ -507,11 +564,15 @@ async def _card_selftest() -> dict:
         contents = (await client.read_resource(CARD_URI)).contents
         assert contents[0].mime_type == CARD_MIME, contents[0].mime_type
         assert "ui/initialize" in contents[0].text and "probe_answer" in contents[0].text
+        assert "probe_card_status" in contents[0].text, "the card must restore its outcome on load"
 
         shown = await client.call_tool("probe_card", {"summary": "selftest"})
         sc = shown.structured_content
         model_text = " ".join(c.text for c in shown.content if hasattr(c, "text"))
         assert sc["nonce"] not in model_text, "nonce leaked into model-visible content"
+        # The card must be readable by another process: it lives on disk only.
+        on_disk = json.loads((_card_dir() / f"{sc['card_id']}.json").read_text(encoding="utf-8"))
+        assert on_disk["nonce"] == sc["nonce"], on_disk
 
         async def answer(nonce, approve=True):
             r = await client.call_tool("probe_answer", {"card_id": sc["card_id"], "nonce": nonce,
@@ -522,6 +583,9 @@ async def _card_selftest() -> dict:
         assert "refused" in await answer(sc["nonce"]), "a used nonce must not work twice"
         status = (await client.call_tool("probe_card_status", {"card_id": sc["card_id"]})).content[0].text
         assert "approved" in status, status
+        assert not _card_decide(sc["card_id"], "declined"), "a second decision must not be recorded"
+        assert _card_load(sc["card_id"])["decision"] == "approved"
+        assert _card_load("../x") is None and _card_load("nope00") is None
     return {"tools": sorted(listed), "card_html_chars": len(CARD_HTML)}
 
 
@@ -640,8 +704,8 @@ def install(uv: str | None, remove: bool) -> int:
 
 
 def main() -> int:
-    global _LOG_PATH
-    ap = argparse.ArgumentParser()
+    global _LOG_PATH, _CARD_DIR
+    ap =argparse.ArgumentParser()
     ap.add_argument("--log", help="JSONL evidence file (appended)")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--install", action="store_true",
@@ -656,6 +720,7 @@ def main() -> int:
     if args.log:
         _LOG_PATH = Path(args.log)
         _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _CARD_DIR = _LOG_PATH.with_name(_LOG_PATH.stem + "-cards")
     log("server_start", probe_version=PROBE_VERSION, codewords=CODEWORDS,
         instructions_chars=len(INSTRUCTIONS), python=sys.version.split()[0],
         argv=sys.argv)
