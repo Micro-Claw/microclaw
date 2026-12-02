@@ -155,7 +155,7 @@ def run_live(cmd: list[str], out: Path) -> None:
             limb("L3 microclaw_start", "FAIL", repr(exc))
 
         try:
-            res = srv.call("snap_and_analyze", {})
+            res = srv.call("snap_and_analyze", {"return_thumbnail": True})
             images = [c for c in res.get("content", []) if c.get("type") == "image"]
             png = base64.b64decode(images[0]["data"]) if images else b""
             ok = bool(images) and images[0].get("mimeType") == "image/png" and png[:8] == b"\x89PNG\r\n\x1a\n"
