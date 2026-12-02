@@ -249,8 +249,13 @@ Each block has its own branch, PR, gate and ledger row.
 the same shape as the first probe). It runs before 92b and can run alongside
 92a.
 
-**92a — launch.** `microclaw mcp` with D1's startup checks, D2, read-only
-tools, images, and a clean stdio stream. Demo-machine gate:
+**92a — launch.** `microclaw mcp` with D1's startup checks, D2, images, and a
+clean stdio stream. **It publishes every tool serve publishes in the same mode,
+and every confirmation is declined** with a reason that names the missing card
+(operator decision, 2026-12-02). The stdin default must never run under MCP,
+because stdin is the protocol. Bounded moves and snaps run under the existing
+guard. A long acquisition can outlast the host's 140 s until 92b adds jobs, and
+92a's gate does not run one. Demo-machine gate:
 - Desktop launches the server.
 - `microclaw_start`, then a snap that returns an image.
 - Nothing but JSON-RPC on stdout.
@@ -288,7 +293,7 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 | Block | Branch | Start | PR | Status |
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
-| 92a | — | — | — | next |
-| probe 2 | — | — | — | before 92b |
+| 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | — | implementation delegated 2026-12-02 |
+| probe 2 | `design92/mcp-probe` | `195d8dc` | — | written 2026-12-02; awaiting the demo-machine run |
 | 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
