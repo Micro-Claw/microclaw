@@ -124,6 +124,7 @@ Rows added since the triage:
 | `R160`–`R164` | `design/91`, the local OpenAI-compatible backend, 2026-10-02 to 2026-10-14 |
 | `R165` | PR #62's demo-machine run (Qwen3.5-4B, local llama.cpp), scored from artifacts 2026-10-27 |
 | `R166` | `design/91` block 91f's demo-machine probe, scored from artifacts 2026-12-01 |
+| `R167`–`R168` | `design/92` block 92a's demo gate, scored from artifacts 2026-12-02 |
 
 
 ## The work queue
@@ -265,6 +266,8 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R154` | [The metrics reader's cost above ~1,300 lines/s is unmeasured on Windows](#r154) | LOW | SMALL |  |
 | `R157` | [On a slowed demo machine, a disk-following package moves MDA frames onto a ~21 ms gap](#r157) | MEDIUM | SMALL |  |
 | `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
+| `R167` | [Under MCP, a relative output path resolves against Desktop's working directory](#r167) | MEDIUM | SMALL |  |
+| `R168` | [A new install's first `microclaw mcp` start took more than 120 s to answer](#r168) | MEDIUM | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
 **M2**
@@ -3507,3 +3510,29 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM: 4 of 30 9B turns, n=1 replay set.
 - **Effort** — SMALL
 - **Provenance** — `design/91` 91f probe, PR #65, scored from artifacts 2026-12-01.
+
+### R167 — Under MCP, a relative output path resolves against Desktop's working directory
+
+**With no `workspace_dir`, `resolve_in_workspace` absolutises against the process's working directory, and Desktop starts the server in `C:\WINDOWS\system32`.**
+
+- **What happened** — 92a's demo gate, 2026-12-02: the model called `write_text_file` with a relative path and got a `PermissionError` for `C:\WINDOWS\system32`. It retried with an absolute path under `C:\Users\<user>\.microclaw`.
+- **Why it matters** — where the working directory is writable, the file lands somewhere the user never looks, and the tool reports success. Every tool that writes through `resolve_in_workspace` has the same shape.
+- **What a fix would look like** — undecided: the server or its launcher (92c's `microclaw-mcp.cmd`) sets a MicroClaw working directory, or MCP mode resolves relative paths against one. A rig with `workspace_dir` set is not affected.
+- **Where** — DEMO.
+- **Block** — `design/92` 92c.
+- **Importance** — MEDIUM.
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
+
+### R168 — A new install's first `microclaw mcp` start took more than 120 s to answer
+
+**The handshake did not come back within the gate's 120 s on a brand-new venv. The next start took ~39 s, and later ones were fast.**
+
+- **What happened** — 92a's demo gate run 1, 2026-12-02: L1 timed out. The server's stderr stopped before `Connecting to Micro-Manager...`, so it was still importing. n=1, and the cause is not attributed (first-run bytecode compilation and an on-access scan are candidates, not findings).
+- **Why it matters** — Desktop has its own connection timeout. If a fresh install's first start exceeds it, the connector shows as failed on the user's first try.
+- **What a fix would look like** — measure Desktop's timeout and a fresh install's first start, split into import and connect time. If the start is too slow, 92c's installer warms the environment (for example, compiles bytecode) before it registers the server.
+- **Where** — DEMO.
+- **Block** — `design/92` 92c.
+- **Importance** — MEDIUM: n=1.
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.

@@ -518,6 +518,8 @@ def main():
     sc.add_argument("--dry-run", action="store_true", help="Print what would be written.")
     sc.add_argument("--remove", action="store_true", help="Delete a previously installed shortcut.")
 
+    sub.add_parser("mcp", help="Serve MicroClaw tools over MCP stdio.")
+
     sv = sub.add_parser(
         "serve",
         help="Serve the interactive web GUI on localhost.",
@@ -621,6 +623,17 @@ def main():
     if (args.setup_write_security_config and args.command == "serve"
             and args.host not in {"127.0.0.1", "localhost", "::1"}):
         parser.error("--setup-write-security-config is available only on a loopback bind")
+
+    if args.command == "mcp":
+        try:
+            from microclaw.mcp_server import run_stdio
+        except ModuleNotFoundError as exc:
+            if exc.name != "mcp":
+                raise
+            sys.exit("`microclaw mcp` needs mcp: pip install 'microclaw[mcp]'")
+
+        run_stdio(args)
+        return
 
     # Before anything that can sys.exit(): a shortcut-spawned console closes the
     # instant the process does, so a refusal ("safety config unreviewed", "could

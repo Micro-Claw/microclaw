@@ -12054,3 +12054,28 @@ unmeasured.
 **Counts.** `22761be`: 6026 passed, 107 skipped. 7 new tests, all failing on
 `5597e2f`. CI green on both platforms (`c37aa3f`). Gate: two rounds L1 PASS,
 L2/L3 NOT EXERCISED. Probe: P1–P3 PASS on 4B and 9B.
+
+## design/92 block 92a — `microclaw mcp`: launch over stdio, every tool, confirmations declined (PR #66)
+
+**A gate limb that calls a tool with `{}` tests the tool's defaults, not the
+mechanism.** L4 existed to prove an MCP image result, and `snap_and_analyze`
+returns no thumbnail by default, so round 2 failed with no image path run. The
+off-rig selftest did not catch it. Write a limb's arguments from the tool's
+schema, and check the selftest reaches the path the limb names.
+
+**A cold first start is part of the environment the gate measures.** Round 1
+spent its 120 s handshake window importing into a brand-new venv, and every
+later limb went NOT EXERCISED behind it. That is now R168, because Desktop's first
+start on a fresh install is the same event.
+
+**Probe before plan held up.** The two-process finding came from probe 2, not
+from 92a, and it cost one limb (L9) and one PowerShell listing (G1) to cover
+before the gate ran. Both observed exactly what the probe predicted.
+
+**Mojibake in an operator's report is a reader until the bytes say otherwise.**
+The `â€”` in the stderr was PowerShell 5.1 decoding UTF-8 as cp1252. The file
+held `e2 80 94`.
+
+**Counts.** Full suite 6034 passed, 107 skipped on the reviewed tree. CI green
+on Ubuntu and Windows before the gate. Gate: round 1 L1 FAIL (cold start), round
+2 L4 FAIL (gate defect), round 3 9/9 and G1–G6 pass.

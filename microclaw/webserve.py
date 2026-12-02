@@ -51,7 +51,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from microclaw import config, credentials, shortcut, tools, updates, extensions, skill_store, agent
-from microclaw.authorization import RigAuthorizationError, validate_live_rig
+from microclaw.authorization import RigAuthorizationError
 from microclaw.conversation import (
     AcquisitionDiagnosticWriter, AuditLog, prune_transcripts,
 )
@@ -73,7 +73,11 @@ from microclaw.rig_inventory import enumerate_rig
 from microclaw.setup_tools import (
     SETUP_TOOL_REGISTRY, SETUP_TOOL_SCHEMAS, SetupDraft, SetupWriteCapability,
 )
-from microclaw.safety import SafetyGuard, SafetyViolation
+from microclaw.safety import SafetyViolation
+from microclaw.session_startup import (
+    CONNECTION_DIAGNOSTIC, MicroManagerConnectionError, classify_safety_config,
+    connect_live_rig, restricted_setup_diagnostic,
+)
 from microclaw.tools_schema import TOOLS_CACHED
 
 
@@ -347,20 +351,12 @@ class Session:
 
     def __init__(self, args, parsed_safety: ParsedSafetyConfig):
         self.parsed_safety = parsed_safety
-        guard = SafetyGuard(self.parsed_safety.constraints)
-        print("Connecting to Micro-Manager...")
-        ctrl = MicroscopeController(port=args.port, guard=guard)
-        if not ctrl.is_connected():
-            sys.exit(
-                "Could not connect to Micro-Manager. "
-                "Is the ZMQ server enabled in Tools → Options?"
-            )
         try:
-            validate_live_rig(ctrl, self.parsed_safety, guard=guard)
-        except RigAuthorizationError as exc:
+            self.ctrl, self.guard = connect_live_rig(
+                args.port, parsed_safety, controller_factory=MicroscopeController,
+            )
+        except (MicroManagerConnectionError, RigAuthorizationError) as exc:
             sys.exit(str(exc))
-        self.ctrl = ctrl
-        self.guard = guard
         self.mode = SessionMode.NORMAL
         self.tool_schemas = TOOLS_CACHED
         self.tool_registry = tools.TOOL_REGISTRY
@@ -559,10 +555,7 @@ class SetupSession(Session):
         print("Connecting to Micro-Manager in setup mode...")
         ctrl = MicroscopeController(port=args.port, guard=None)
         if not ctrl.is_connected():
-            sys.exit(
-                "Could not connect to Micro-Manager. "
-                "Is the ZMQ server enabled in Tools → Options?"
-            )
+            sys.exit(CONNECTION_DIAGNOSTIC)
         self.ctrl = ctrl
         self.guard = None
         self.parsed_safety = None
@@ -596,28 +589,14 @@ class SetupSession(Session):
 
 def build_session(args, config_result: ConfigValidationResult | None = None):
     """Use a valid reviewed config, otherwise open restricted setup."""
-    path = Path(args.safety_config) if args.safety_config else config.default_safety_config()
-    result = config_result if config_result is not None else config.validate_safety_config(path)
+    result = config_result if config_result is not None else classify_safety_config(args)
     if result.can_start_live_validation:
         session = Session(args, result.parsed)
         session.safety_config_path = result.path
         return session
-    if result.classification == "blocked":
-        print(
-            f"Existing security bounds at {result.path} are not valid and reviewed. "
-            "Restricted setup will open, but it will not overwrite or delete that "
-            "file. Move it aside or repair it deliberately, then restart setup."
-        )
-    elif result.classification == "missing":
-        # A --safety-config that is simply not there used to drop into setup mode
-        # with no reason given: the diagnostic was built and never printed, so an
-        # operator who mistyped a path or had not generated one yet saw only
-        # "Connecting to Micro-Manager in setup mode..." and had to guess.
-        print(
-            f"No safety config at {result.path}, so restricted setup will open "
-            "instead of a live session. Check the --safety-config path, or run "
-            "setup to generate one."
-        )
+    diagnostic = restricted_setup_diagnostic(result)
+    if diagnostic:
+        print(diagnostic)
     session = SetupSession(args, result)
     session.safety_config_path = result.path
     return session
@@ -1713,8 +1692,7 @@ def serve(args):
 
     from microclaw import tools
 
-    path = Path(args.safety_config) if args.safety_config else config.default_safety_config()
-    config_result = config.validate_safety_config(path)
+    config_result = classify_safety_config(args)
     # Launcher health is the common pre-hardware boundary.  This validates the
     # nonce and executing slot metadata; direct/unmanaged launches are a no-op.
     from microclaw import updates
