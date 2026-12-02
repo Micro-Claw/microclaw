@@ -200,10 +200,10 @@ card`. Round 2 kept them on disk, with the decision written by exclusive
 create. Then card E was issued by pid 72168, declined by a click to pid 50472
 at +3 s, and read as `declined` by pid 72168. In the Code tab the card ran in
 the model's own process (`local-agent-mode`). Both processes start when
-Desktop starts, ~1 s apart, and exit together.
+Desktop starts, 1.6 s and 1.4 s apart in the two rounds.
 
 **Desktop rebuilds a card whenever it re-renders it**, at each new turn and
-when it scrolls back into view (six rebuilds of card A in round 1). Each rebuild
+when it scrolls back into view. In round 1 card A did its handshake 11 times, the first load plus 10 rebuilds, while its resource was fetched once. Each rebuild
 repeats the handshake and receives the tool result again. A rebuilt card in
 round 1 showed live buttons for a card the operator had already declined. In
 round 2 the card asks the server for the decision before it enables its
