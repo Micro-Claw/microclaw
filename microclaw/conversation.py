@@ -137,6 +137,32 @@ def atomic_write_text(path: str | os.PathLike[str], text: str) -> None:
         raise
 
 
+# Shared by browser and MCP confirmations. The browser re-exports these
+# for its existing callers and test clock.
+CONFIRM_TIMEOUT_S = 300.0
+CONFIRM_POLL_S = 0.5
+
+
+def confirmation_record(*, summary, kind, subject, decision, confirmation_id,
+                        identity, grant_id=None, grant_identity=None, **extra):
+    record = {
+        "timestamp": _datetime.datetime.now(_datetime.timezone.utc).isoformat(),
+        "identity": identity,
+        "confirmation_id": confirmation_id,
+        "kind": kind,
+        "decision": decision,
+        "summary": summary,
+        **extra,
+    }
+    if subject is not None:
+        record["subject"] = subject
+    if grant_id is not None:
+        record["grant_id"] = grant_id
+    if grant_identity is not None:
+        record["grant_identity"] = grant_identity
+    return record
+
+
 class AuditLog:
     """Append-only, credential-redacted JSONL transcript."""
 
