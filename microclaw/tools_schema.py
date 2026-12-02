@@ -4,7 +4,7 @@ MDA_SETTINGS_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "n_frames": {"type": "integer", "minimum": 1},
-        "interval_s": {"type": "number", "minimum": 0, "description": "Seconds between frames; 0 runs one continuous burst. Unlike run_timelapse, a zero-interval run_mda still stops: Stop in the web UI or Ctrl-C aborts it within about a second (measured on the demo machine, 2026-10-17)."},
+        "interval_s": {"type": "number", "minimum": 0, "description": "Seconds between frames; 0 runs one continuous burst. Unlike run_timelapse, a zero-interval run_mda still stops: Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests an abort. The web UI abort took about a second (measured on the demo machine, 2026-10-17)."},
         "exposure_ms": {"type": "number", "exclusiveMinimum": 0},
         "name": {"type": "string"},
         "save_dir": {"type": "string", "description": "Required; resolved within the configured workspace before hardware effects."},
@@ -707,8 +707,8 @@ TOOLS: list[dict[str, Any]] = [
                     "fixed_plan frame count; omit hooks and action plans when no analysis or control is needed. Provide exactly one of n_frames or "
                     "max_frames; pass null here when max_frames is used. With "
                     "interval_s=0 and more than one frame, "
-                    "the time axis permits hardware sequencing if the devices support it; Microclaw's "
-                    "Stop button and engine abort may not stop it promptly."
+                    "the time axis permits hardware sequencing if the devices support it; a "
+                    "Stop request and engine abort may not stop it promptly."
                 )},
                 "max_frames": {"type": "integer", "description": (
                     "adaptive_handoff frame and dose cap: analysis and verified actions gate each next exposure. A saved analyze_frame hook must return exactly one ContinueAcquisition or StopAcquisition per image. No hook_action_plan. Provide exactly one of "
@@ -720,7 +720,7 @@ TOOLS: list[dict[str, Any]] = [
                     "consecutive int(k * interval_s * 1000.0) deadlines throughout "
                     "n_frames; equal truncated millisecond "
                     "deadlines allow hardware-sequencing and are refused at plan time. "
-                    "Observation-only bursts remain allowed. At zero interval, the Stop button "
+                    "Observation-only bursts remain allowed. At zero interval, a Stop request "
                     "and engine abort may not stop a burst promptly."
                 )},
                 "channel": {"type": "string", "description": "Channel preset (optional)."},
@@ -2365,7 +2365,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "run_mda",
         "description": (
             "Run a supervised Studio MDA from fresh time-lapse settings. "
-            "Requires one acquisition confirmation. Stop in the web UI, or Ctrl-C in the terminal, aborts the MDA mid-run, and MicroClaw keeps supervising until the dataset is finished."
+            "Requires one acquisition confirmation. Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort, and MicroClaw keeps supervising until the dataset is finished."
         ),
         "input_schema": {"type": "object", "additionalProperties": False,
             "properties": {
