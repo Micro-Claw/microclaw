@@ -305,6 +305,10 @@ def desktop_config_paths() -> list[Path]:
     The installer build keeps it under %APPDATA%\\Claude; a Microsoft Store
     (MSIX) build sees a virtualised copy under its package folder. Both are
     written when both exist, so the probe does not depend on which one runs.
+
+    Store build 18.19841 (demo machine, 2026-12-02) reads neither: it moved
+    its user data to %LOCALAPPDATA%\\Claude-Data\\claude_<publisher id>, left a
+    `.user-data-left.*` marker behind, and its config there had no mcpServers.
     """
     found = []
     appdata = os.environ.get("APPDATA")
@@ -316,6 +320,10 @@ def desktop_config_paths() -> list[Path]:
             roaming = pkg / "LocalCache" / "Roaming" / "Claude"
             if roaming.is_dir():
                 found.append(roaming / "claude_desktop_config.json")
+    if local and (Path(local) / "Claude-Data").is_dir():
+        for data in sorted((Path(local) / "Claude-Data").glob("claude_*")):
+            if data.is_dir():
+                found.append(data / "claude_desktop_config.json")
     return found
 
 

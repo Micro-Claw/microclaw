@@ -40,7 +40,8 @@ The last line must be **PROBE INSTALLED**. **(R1)** Copy the whole output.
 
 ## 3 — Claude Desktop, Chat
 
-Start Claude Desktop. **(R2)** Settings → Developer: is `microclaw-probe`
+Start Claude Desktop. **(R2)** Settings → Customize → Connectors (older builds: Settings →
+Developer): is `microclaw-probe`
 listed, and what status does it show?
 
 Start a new chat and send each line below exactly. Wait for each reply before
@@ -112,7 +113,7 @@ whether the confirm question appeared for you.
 $dst = "$env:USERPROFILE\Desktop\92-probe-evidence"
 New-Item -ItemType Directory -Force $dst | Out-Null
 Copy-Item "$env:USERPROFILE\microclaw-mcp-probe.jsonl" $dst
-Get-ChildItem "$env:APPDATA\Claude\logs", "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude\logs" -Filter 'mcp*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination $dst
+Get-ChildItem "$env:APPDATA\Claude\logs", "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude\logs", "$env:LOCALAPPDATA\Claude-Data\claude_*\logs" -Filter 'mcp*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination $dst
 Compress-Archive -Force "$dst\*" "$dst.zip"
 "ZIP: $dst.zip"
 cd D:\Code\microclaw
