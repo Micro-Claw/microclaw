@@ -229,7 +229,7 @@ def test_confirmation_declines_without_input(tmp_path):
                 assert "User declined to save" in payload["error"]
                 assert "This host cannot show a MicroClaw confirmation" in payload["confirmation"]
                 assert "`microclaw serve`" in payload["confirmation"]
-                assert "should_not_save" not in (tmp_path / "knowledge.yaml").read_text()
+                assert "should_not_save" not in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")
 
     asyncio.run(run())
     stderr = (tmp_path / "stderr.log").read_text(encoding="utf-8")
