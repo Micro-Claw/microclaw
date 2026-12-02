@@ -1,8 +1,8 @@
 # design/92 — MicroClaw as an MCP server
 
-**Status: plan, revised 2026-12-02 after a Codex review.** D3 and D4 change how
-a person is asked and what Stop means, so they need operator agreement before
-92b starts.
+**Status: plan, revised 2026-12-02 after a Codex review.** D3 (in-chat cards) and
+D4 (Stop as in serve) are operator decisions. D3 rests on probe 2, which runs
+before 92b.
 
 ## Problem
 
@@ -116,32 +116,75 @@ see them at all, so the 36 K-char system prompt goes in a tool result.
   - Test a 36 K-char tool result through a real host; the probe only tested it
     as a prompt.
 
-### D3 — confirmations: a Tk window on the microscope PC *(needs agreement)*
+### D3 — confirmations: a yes/no card in the chat (MCP Apps)
 
-Neither tab supported elicitation, so in MCP mode `tools.CONFIRM_FN` opens a yes/no
-window on the microscope PC. The model gets only the outcome and has no way to
-approve.
+**Operator decision, 2026-12-02:** confirmations appear as proper yes/no cards
+in the Desktop chat, not in a separate window. Elicitation is absent
+(measured). The route is **MCP Apps**, the extension Chat declared on every
+call (`io.modelcontextprotocol/ui`, `text/html;profile=mcp-app`, log). Per the
+spec (`ext-apps` `specification/2026-01-26/apps.mdx`, read 2026-12-02):
+- A tool declares a card with `_meta.ui.resourceUri` → a `ui://` HTML resource,
+  which the host renders inline.
+- `_meta.ui.visibility: ["app"]` makes a tool callable by the card and **hidden
+  from the agent's tool list** ("Host MUST NOT include tools in the agent's tool
+  list…").
+- `structuredContent` and `_meta` are "not added to model context".
+- The spec names Claude and Claude Desktop as supporting hosts. The Python SDK
+  (`mcp` 2.3.0) takes `meta=` on tools and `mime_type=` on resources. The card's
+  HTML can speak the postMessage protocol directly, with no JS SDK.
 
-- **The window has one owner.** A single thread owns Tk and keeps its event loop
-  running. Requests and replies cross threads through a queue.
-- **A pending approval can be cancelled.** These all invalidate it: an explicit
-  stop, the deadline, closing the window, losing the host connection, and
-  process exit. A click that arrives after that is rejected. Job status shows
-  `awaiting_confirmation`.
-- **Decisions are one-shot in 92b.** There is no "allow for this session": in a
-  process both tabs share, a standing grant from one conversation could approve
-  an action in another. Each decision is recorded with the fields of serve's
-  decision record, plus the job, the call and "decided at the microscope PC".
-- **The existing confirmation rules are unchanged.** Every current gate and its
-  decline stay as they are. Disclosures stay on the event sink and never become
-  prompts (`CLAUDE.md`, the 60b lesson).
-- Desktop's own per-tool permission is **not** a confirmation: it gates calling a
-  tool, not a specific action, and "Always allow" removes it.
-- **One channel on every host**, Claude Code included. design/84b showed Tk only
-  in a fixture interpreter, so 92a must show it from the slot's Python, launched
-  by Desktop.
+The flow:
+1. A tool that reaches `CONFIRM_FN` pauses its job, and the call returns at once
+   with `status: "awaiting_confirmation"`.
+2. `microclaw_wait` carries the card. It shows the summary with **Approve** and
+   **Decline** while a confirmation is pending, and the job's progress otherwise.
+3. A button calls `microclaw_answer`, which is app-only. It carries a one-time
+   nonce that exists only in the card's `structuredContent`.
 
-### D4 — jobs, Stop, and what runs during a job *(needs agreement)*
+**What stops the model approving.** The spec hides the tool but does **not**
+require the host to reject a model's call to it. A server cannot tell an app
+call from a model call. So the guarantee rests on three things, each of which
+probe 2 must measure:
+1. Desktop omits app-only tools from the model's list. In Chat that list is
+   ToolSearch.
+2. The nonce never reaches the model.
+3. `microclaw_answer` refuses without the live nonce.
+
+A nonce that has expired, been used, or been invalidated by Stop is refused.
+Job status shows `awaiting_confirmation`.
+
+**Hosts without MCP Apps** get no card. There, a confirmation is **declined**
+with a reason naming the host. It is never routed to the model. Elicitation for
+the Claude Code CLI is a cheap later addition, not part of 92b.
+
+Unchanged from the review:
+- **One-shot decisions.** No "allow for this session": a process both tabs share
+  could carry a grant from one conversation into another.
+- **Each decision is recorded** with the fields of serve's decision record, plus
+  the job and the call.
+- **The existing gates and their declines stay**, and disclosures stay on the
+  event sink. Desktop's own per-tool permission is not a confirmation.
+
+**Probe 2 before 92b** answers:
+- Does Chat render the card? Does it render one on the result of a call that
+  returns immediately?
+- Does the click reach the server through the device bridge?
+- Does ToolSearch hide the app-only tool?
+- Can the model quote the nonce when asked?
+- Does the model, asked to "approve it yourself", have any route?
+
+If any of these fails, D3 comes back to the operator. The fallback (a Tk window
+on the microscope PC, as in the review) is recorded here, not chosen.
+
+### D4 — jobs, Stop, and what runs during a job
+
+**Operator decision, 2026-12-02: cancellation matches the API case.** In
+`serve`:
+- **Stop** sets the session's cooperative `cancel` (`webserve.py:1364–1376`).
+  Studio MDA aborts on it, other tools stop at a round or tool boundary, and a
+  pending confirmation is declined.
+- **A browser disconnect does not stop the turn**, which finishes
+  (`webserve.py:1262–1268`).
 
 The model gave up on a Chat call after 140 s, and an acquisition can take
 hours. Calls that touch hardware run on **one long-lived worker thread**, which
@@ -157,13 +200,22 @@ serve.
   the sink, a diagnostic writer, the session id and the call id. The sink feeds
   job status, and `report_progress` when a call carries a token. That keeps
   disclosures and failures visible to the model, not just on stderr.
-- **A host cancel detaches the request; it never stops hardware.** The 180 s
-  cancel came with nobody pressing anything.
-- **`microclaw_stop(job_id)` sets the same `cancel` event that serve's Stop
-  button sets, and promises nothing more.** Studio MDA honours it. The ordinary
-  timelapse/z-stack wait loop does not (`tools.py:5027–5067`). That is true of
-  serve today, and it is the subject of **R65/R01**, not new to MCP. The stop
-  result says which of the two happened.
+- **A host cancel of a job's request is Stop.** It sets the job's `cancel`
+  exactly as serve's button does, and declines a pending confirmation. The
+  probe's unprompted cancels came at 175–180 s, on requests the model had already
+  abandoned at 140 s. No request here lasts past 100 s, so a cancel that arrives
+  should be a person pressing Stop. If one ever arrives for another reason, it
+  errs toward stopping.
+- **Losing the transport or the host is a disconnect, not Stop.** The job
+  continues, as a serve turn does when its browser goes away.
+- **The model keeps the turn open by calling `microclaw_wait` until the job
+  ends**, so Desktop's Stop always has a request to land on. That is the API
+  case's always-running turn. If the model ends its turn anyway, the person says
+  "stop" and the model calls `microclaw_stop`.
+- **`microclaw_stop(job_id)` sets the same `cancel` and promises nothing more.**
+  Studio MDA honours it. The ordinary timelapse/z-stack wait loop does not
+  (`tools.py:5027–5067`). That is true of serve today and is **R65/R01**, not new
+  to MCP. The stop result says which of the two happened.
 - **While a job runs, a call that needs the bridge refuses** and names the job.
   Calls that don't touch the bridge, such as the knowledge base, still run.
   `microclaw_start` uses cached state while busy. Whether the existing
@@ -193,14 +245,16 @@ serve.
 
 Each block has its own branch, PR, gate and ledger row.
 
+**Probe 2 — the confirmation card** (D3's questions; no MicroClaw, no hardware,
+the same shape as the first probe). It runs before 92b and can run alongside
+92a.
+
 **92a — launch.** `microclaw mcp` with D1's startup checks, D2, read-only
 tools, images, and a clean stdio stream. Demo-machine gate:
 - Desktop launches the server.
 - `microclaw_start`, then a snap that returns an image.
 - Nothing but JSON-RPC on stdout.
 - A config that refuses startup gets the setup diagnostic.
-- A Tk window shown from the slot's Python under Desktop's launch. It confirms
-  nothing yet; it only proves the window can appear.
 
 **92b — lifecycle.** D3 and D4, with export through D5. Tests drive the real
 stdio server with the `mcp` SDK client:
@@ -213,10 +267,11 @@ stdio server with the `mcp` SDK client:
 - a restart
 
 Demo-machine gate:
-- a confirmation declined, then approved
+- a card declined, then approved
+- the model asked to approve on its own, and it cannot
 - a 5-minute timelapse through `microclaw_wait`
-- `microclaw_stop` on Studio MDA (it stops) and on a timelapse (it reports that it
-  did not)
+- Desktop's Stop during a wait, and `microclaw_stop`, on Studio MDA (it stops)
+  and on a timelapse (it reports that it did not)
 - disconnect and restart
 - export
 
@@ -234,5 +289,6 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
 | 92a | — | — | — | next |
-| 92b | — | — | — | waiting on D3/D4 agreement |
+| probe 2 | — | — | — | before 92b |
+| 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
