@@ -33,10 +33,10 @@ Micro-Manager must be running. Then run:
 ```powershell
 cd D:\Code\microclaw
 .venv-92a\Scripts\python.exe design\92a-gate.py --out block92a-evidence > block92a-gate.log 2>&1
-Get-Content block92a-gate.log -Tail 12
+Get-Content block92a-gate.log -Tail 13
 ```
 
-The last line must be **BLOCK 92a AUTOMATED LIMBS PASSED**. Copy the 12 lines.
+The last line must be **BLOCK 92a AUTOMATED LIMBS PASSED**. Copy the 13 lines.
 
 These limbs launch the server exactly as Desktop does and record every line it
 writes to stdout:
@@ -51,6 +51,7 @@ writes to stdout:
 | L6 | the live server's stdout carries only JSON-RPC |
 | L7 | a missing safety config gives the setup diagnostic |
 | L8 | the refusing server's stdout carries only JSON-RPC |
+| L9 | two servers started together both reach the rig. Desktop starts two (probe 2) |
 
 If L2 says `1 tools`, the server could not start. `block92a-evidence\live-start.txt`
 says why.
@@ -69,7 +70,14 @@ The last line must be **REGISTERED**.
 ## 4 — Claude Desktop, Chat
 
 Start Claude Desktop. **(G1)** In Settings → Customize → Connectors, is
-`microclaw-92a` listed, and what status does it show?
+`microclaw-92a` listed, and what status does it show? Then, in PowerShell:
+
+```powershell
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*microclaw mcp*' } | Select-Object ProcessId, ParentProcessId, CommandLine | Format-List
+```
+
+Copy the output. Probe 2 saw Desktop start **two** servers. A venv's launcher
+can make each one appear twice.
 
 Open a **new chat** and send each line below exactly. Wait for each reply
 before sending the next. When Desktop asks permission for a tool, choose
@@ -120,4 +128,4 @@ Remove-Item -Recurse -Force .venv-92a, block92a-evidence, block92a-gate.log
 
 The `--unregister` command must print **UNREGISTERED**.
 
-**Send back:** the zip, the 12 lines from step 2, G1–G6, and the G3 screenshot.
+**Send back:** the zip, the 13 lines from step 2, G1–G6, and the G3 screenshot.

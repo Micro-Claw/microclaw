@@ -6,7 +6,7 @@ pycromanager, Java or a child process is evidence, not a parse error lost in a
 client library. Each limb reports PASS / FAIL / NOT EXERCISED on its own; the
 exit code is nonzero if any limb did not pass.
 
-  python design/92a-gate.py --out <dir>                    # automated limbs
+  python design/92a-gate.py --out <dir>                    # automated limbs (L1-L9)
   python design/92a-gate.py --register | --unregister      # Claude Desktop entry
 
 `--server` replaces the server command (the selftest points it at a fake rig).
@@ -201,6 +201,33 @@ def run_refused(cmd: list[str], out: Path) -> None:
         report_stdout("L8 stdout is only JSON-RPC (refused)", srv)
 
 
+def run_pair(cmd: list[str], out: Path) -> None:
+    """Desktop starts two server processes ~1.5 s apart (probe 2): one serves
+    the model, one serves the card. Both must start against the same rig."""
+    servers = [Server(cmd, out, f"pair{i}") for i in (1, 2)]
+    details, ok = [], True
+    try:
+        for i, srv in enumerate(servers, 1):
+            try:
+                srv.initialize()
+                n = len(srv.request("tools/list")["tools"])
+                start = text_of(srv.call("microclaw_start"))
+                good = n > 50 and "## Current system state" in start
+                details.append(f"server {i}: {n} tools, start {len(start)} chars")
+                ok = ok and good
+            except Exception as exc:
+                details.append(f"server {i}: {exc!r}")
+                ok = False
+    finally:
+        for srv in servers:
+            srv.close()
+    for i, srv in enumerate(servers, 1):
+        if srv.bad_lines:
+            details.append(f"server {i} stdout: {srv.bad_lines[:2]!r}")
+            ok = False
+    limb("L9 two servers side by side", "PASS" if ok else "FAIL", "; ".join(details))
+
+
 def report_stdout(name: str, srv: Server) -> None:
     if srv.n_lines == 0:
         limb(name, "NOT EXERCISED", "no stdout at all")
@@ -271,6 +298,7 @@ def main() -> int:
     print(f"server: {' '.join(cmd)}\nevidence: {out}\n", flush=True)
     run_live(cmd, out)
     run_refused(cmd, out)
+    run_pair(cmd, out)
     (out / "limbs.json").write_text(json.dumps(RESULTS, indent=2), encoding="utf-8")
     failed = [r for r in RESULTS if r[1] != "PASS"]
     print(f"\n{len(RESULTS) - len(failed)} of {len(RESULTS)} limbs passed")
