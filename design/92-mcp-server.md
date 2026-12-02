@@ -340,6 +340,33 @@ guard. A long acquisition can outlast the host's 140 s until 92b adds jobs, and
 - Nothing but JSON-RPC on stdout.
 - A config that refuses startup gets the setup diagnostic.
 
+**Gate, demo machine, 2026-12-02: passed** (PR #66; tree `12e921e`, pin
+`a506bd5`). Automated limbs 9 of 9 on the third run. Run 1 died at L1: a brand-new
+`.venv-92a`'s first server start was still importing after 120 s (the second
+start took ~39 s, later ones were fast; cause not attributed, R168). Run 2 failed
+L4 on a gate defect: it called `snap_and_analyze` with `{}`, whose default is no
+thumbnail, so no image path ran (fixed in `12e921e`). Measured in run 3:
+- `microclaw_start` returned 44,516 chars in 0.2 s, and in Desktop the model
+  quoted its last heading (`## Current system state`) and the right exposure
+  (10 ms), so the whole result reached the model (D2's owed check).
+- The snap came back as one 512×512 PNG of 4,960 bytes, the demo band pattern.
+- stdout: 6 lines live, 3 per paired server, 3 refused. Every line is JSON-RPC.
+  `Connecting to Micro-Manager...` and the declined confirmation went to stderr.
+- L9: two servers started together both connected and listed 84 tools.
+- Desktop started **two** servers (PIDs 80448 and 9460), as probe 2 found.
+- G2: the first MicroClaw call was `microclaw_start`, but the model first loaded
+  Desktop's computer-use skill to look at the screen (n=1).
+- G5: `save_knowledge` was declined with the MCP reason, and nothing was saved.
+  `export_session_script` refused with the MCP reason.
+- G6: the Code tab called `microclaw_start` and reported 10 ms.
+
+Found and not fixed:
+- `write_text_file` resolves a relative path against the server's working
+  directory, which is `C:\WINDOWS\system32` under Desktop (R167).
+- Desktop wrote no `mcp*.log` at the paths probe 1 recorded.
+- The `â€”` the operator saw in stderr is a reader issue. The file's bytes are
+  UTF-8 `e2 80 94`, and PowerShell 5.1 decoded them as cp1252.
+
 **92b — lifecycle.** D3 and D4, with D5's diagnostics and audit records. Found in 92a: `run_mda`'s schema still describes the browser Stop button, so it needs host-neutral wording once Stop works over MCP. Tests drive the real
 stdio server with the `mcp` SDK client:
 - no elicitation
@@ -365,7 +392,8 @@ serve's export gates use.
 
 **92c — install and update.** `microclaw-mcp.cmd`, Desktop registration (all
 three config locations) and Claude Code registration, removal, the extras in both
-builders, and staging that respects a slot in use by MCP. Demo-machine gate:
+builders, and staging that respects a slot in use by MCP. It also owns R167 (the server's
+working directory) and R168 (a first start slower than 120 s). Demo-machine gate:
 - a fresh install
 - a Desktop restart, then a call
 - an update staged while MCP runs: the live slot is not rebuilt
@@ -376,8 +404,8 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 | Block | Branch | Start | PR | Status |
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
-| 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | reviewed; demo gate `design/92a-gate.md` owed |
+| 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | demo gate passed 2026-12-02 (round 3, `12e921e`); R167, R168 opened |
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
-| 92b | — | — | — | after probe 2 |
+| 92b | — | — | — | next |
 | 92c | — | — | — | after 92b |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |
