@@ -99,12 +99,18 @@ async def _serve(args, stdin, stdout):
             return f"{prompt}\n\n## Current system state\n\n{state}"
 
         result = tools.execute_tool(name, arguments, *rig, cancel=cancel)
-        if declined.is_set() and isinstance(result, str):
-            # Keep the tool's existing decline message and JSON result shape.
-            payload = json.loads(result)
-            field = "error" if "error" in payload else "status"
-            payload[field] = f"{payload.get(field, '')} {CONFIRMATION_DECLINED}".strip()
-            result = json.dumps(payload)
+        if declined.is_set():
+            # The tool's own decline message stays as it is; the reason it was
+            # declined is added beside it, never spliced into the tool's fields.
+            try:
+                payload = json.loads(result) if isinstance(result, str) else None
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                payload["confirmation"] = CONFIRMATION_DECLINED
+                return json.dumps(payload)
+            note = {"type": "text", "text": CONFIRMATION_DECLINED}
+            return [*result, note] if isinstance(result, list) else f"{result}\n{CONFIRMATION_DECLINED}"
         return result
 
     async def dispatch(name, arguments):

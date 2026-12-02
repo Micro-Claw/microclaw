@@ -225,10 +225,10 @@ def test_confirmation_declines_without_input(tmp_path):
                     "category": "samples", "key": "should_not_save", "value": {"medium": "oil"},
                 })
                 assert not (tmp_path / "input-called").exists(), "The stdin confirmation ran"
-                text = json.loads(result.content[0].text)["error"]
-                assert "User declined to save" in text
-                assert "This host cannot show a MicroClaw confirmation" in text
-                assert "`microclaw serve`" in text
+                payload = json.loads(result.content[0].text)
+                assert "User declined to save" in payload["error"]
+                assert "This host cannot show a MicroClaw confirmation" in payload["confirmation"]
+                assert "`microclaw serve`" in payload["confirmation"]
                 assert "should_not_save" not in (tmp_path / "knowledge.yaml").read_text()
 
     asyncio.run(run())
