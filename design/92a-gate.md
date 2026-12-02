@@ -16,7 +16,7 @@ cd D:\Code\microclaw
 git fetch origin
 git checkout design92/92a-launch
 git pull
-git merge-base --is-ancestor c3af713 HEAD
+git merge-base --is-ancestor a506bd5 HEAD
 if ($LASTEXITCODE -eq 0) { "PIN OK" } else { "STOP - wrong tree" }
 uv venv .venv-92a --python 3.12
 uv pip install --python .venv-92a\Scripts\python.exe -e ".[mcp]"
