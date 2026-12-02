@@ -1,157 +1,238 @@
 # design/92 — MicroClaw as an MCP server
 
-**Status: plan, 2026-12-02.** Decisions D3 and D4 change how a person is asked
-and how a run is stopped, so they need operator agreement before 92a starts.
+**Status: plan, revised 2026-12-02 after a Codex review.** D3 and D4 change how
+a person is asked and what Stop means, so they need operator agreement before
+92b starts.
 
 ## Problem
 
 Today MicroClaw runs its own agent loop (`microclaw serve`) and needs an API key
 or a local model. Someone with a Claude subscription should be able to drive
 the microscope from **Claude Desktop** instead. Desktop is the expected host,
-and Claude Code is the second. MicroClaw becomes a local MCP server that
-the host launches. The host owns the account, so MicroClaw never sees a login
-or a token. `serve` stays as it is, for API keys and local models. MCP is an
+and Claude Code is the second. MicroClaw becomes a local MCP server that the
+host launches. The host owns the account, so MicroClaw never sees a login or a
+token. `serve` stays as it is, for API keys and local models. MCP is an
 experimental alternative to MicroClaw's own loop, not a replacement for it.
 
-## What Desktop does (probe, demo machine, 2026-12-02)
+## What Desktop did (probe, demo machine, 2026-12-02)
 
-`design/92-mcp-probe.py`, Desktop Store build 18.19841. The Chat tab and the Code
-tab were each run once (n=1). Scored from `microclaw-mcp-probe.jsonl`: the image
-counts and codewords in the replies match the log.
+Probe: `design/92-mcp-probe.py`, on Desktop Store build 18.19841. The Chat tab
+and Desktop's Code tab were each run once, so every row is **n=1**. The
+standalone Claude Code CLI was not tested.
 
-| Need | Chat | Code tab |
-|---|---|---|
-| Elicitation (a question to the person, not the model) | **absent**: not declared; `-32601 Method not found` ×2 | **absent**, same |
-| Long call | model gives up at **140 s**; server work cancelled at **180.0 s** | not measured |
-| Progress token | **never sent** | sent on every call |
-| Stop button | `cancelled` reaches the server at **18.1 s** | not measured |
-| Image result (2048², 18.7 kB and 2.47 MB PNG) | seen, counts right (8, 8) | seen, count right (3) |
-| Server `instructions` (6,388 chars) | **not delivered** | **cut at ~4,096 chars** (filler line 47 spans 4057–4139) |
-| Tool descriptions | deferred: names only until the model loads a tool | same |
-| MCP prompt `start` (36 K chars) | "+" menu attaches it as a file; both codewords right | **no slash command** |
-| Tool permission | Desktop asks per tool (Allow once / Always allow, R3) | — |
+Where each row comes from:
+- **log**: `microclaw-mcp-probe.jsonl`, written by the probe server
+- **transcript**: the Chat model's own export of its session
+- **screenshot**: operator screenshots 03–07
+- **operator**: what the operator reported seeing
 
-Four facts that shape the design:
-1. **The Chat model runs in the cloud.** Its tools are named `mcp__remote-devices__…`,
-   and the 140 s limit is the device bridge (`Device '…' did not respond within
-   140s`).
-2. **After a timeout the work keeps running.** The first 240 s wait still had
-   16 s left when the model's next call began, so the two overlapped.
-3. **Chat and the Code tab share one server process** (pid 52144 served both).
-4. **The Store build reads its config from `%LOCALAPPDATA%\Claude-Data\claude_<id>`**
-   (fixed on the branch, `dae06d1`). That folder has no `logs`, so whether the
-   180 s cancel comes from the bridge or from Desktop is **not attributed**.
+| Observation | Chat | Code tab | Source |
+|---|---|---|---|
+| Elicitation | not declared; `-32601 Method not found` ×2 | not declared; `-32601` ×1 | log |
+| Long call, as the model saw it | `Device '…' did not respond within 140s`, twice | not tested | transcript |
+| Long call, on the server | the 240 s wait ran to **180.0 s**, then was cancelled, and overlapped the next call by ~16 s; the 300 s wait was cancelled at 175.7 s, next to a server exit | not tested | log |
+| Progress token | none on any call (so progress was never actually sent) | present on every call; whether progress reached the user was not tested | log |
+| Stop button | cancel reached the server at 18.1 s (in a restarted process) | not tested | log |
+| Image result | counts right (8, 8); the 2.47 MB PNG was accepted | count right (3) | log, transcript, screenshot 07 |
+| Server `instructions` (6,388 chars) | model reported them not visible | delivered, cut off inside filler line 47 (characters 4057–4139, so ~4,096) | transcript, screenshots 06–07 |
+| Tool descriptions | model saw names only until it loaded a tool | — | transcript |
+| MCP prompt `start` (36 K chars) | "+" attached it as a file; both codewords right | `/microclaw-probe:start` "isn't a command here" | transcript, log, screenshots 06–07 |
+| Tool permission | Desktop asked per tool (Allow once / Always allow, from memory) | — | operator |
+
+**Not verified** (inferences, not measurements):
+- **That the Chat model runs in the cloud.** Its tools are named
+  `mcp__remote-devices__…`, and its files are under `/home/claude` and
+  `/mnt/user-data`.
+- **Which component imposes the 140 s and 180 s limits.** The Store build's data
+  folder (`%LOCALAPPDATA%\Claude-Data\claude_<id>`, where the config fix
+  `dae06d1` points) has no `logs` folder.
+- **Whether progress would extend a call.**
+
+**Observed once:**
+- PID 52144 served both Chat's Stop test and the Code-tab calls. So the two tabs
+  can share one server process, and a design must not assume one conversation
+  per process.
+- A call the model had given up on kept running and overlapped the next call.
 
 ## Decisions
 
-### D1 — entry point: `microclaw mcp`, registered by the installer
+### D1 — entry point: `microclaw mcp`, with serve's startup checks
 
-`microclaw mcp` is a stdio server over the 83 tools in `tools_schema.TOOLS`,
-dispatched through `tools.execute_tool`. Nothing is reimplemented. The stdio
-stream belongs to JSON-RPC, so **all of MicroClaw's own output goes to stderr**:
-`sys.stdout` is rebound before any import that prints.
+`microclaw mcp` is a stdio server over `tools.execute_tool`. Nothing is
+reimplemented.
 
-The host launches the server, so the registered command must survive updates.
-**Only `install.bat` writes it** (design/58's rule): a `microclaw-mcp.cmd` beside
-`updater-launcher.ps1`, which selects the active slot with the launcher's own
-`activate_pending` and runs that slot's Python **in the foreground**. It must not
-use `Start-Process`: the host owns the stdio pipes. Registration writes every
-Desktop config the machine has (`%APPDATA%\Claude`, the MSIX `LocalCache`, and
-`Claude-Data\claude_*`, which is the probe's `desktop_config_paths`). It also
-registers with Claude Code when `claude` is on PATH. `mcp` joins the extras that
-**both** `install.bat` and `stage_inactive_slot` install.
+- **Startup is serve's, not a shortcut.** It classifies the safety config and
+  validates the live rig the same way `build_session` does
+  (`webserve.py:555–623`). With a missing, invalid or mismatched config it
+  publishes only what serve's setup path allows. The first 92a pass may publish
+  a single tool that says *run `microclaw serve` once to set this machine up*.
+  It never publishes all 83 tools over an unchecked config.
+- **The stdio stream belongs to JSON-RPC.** All of MicroClaw's output goes to
+  stderr. The exit pause that `__main__` registers for shortcut launches
+  (`shortcut.py`) must not be registered in this mode, and `stdin` is the
+  protocol. 92a proves on the demo machine that nothing else writes to stdout,
+  child processes included.
+- **The launcher never activates a slot.** `activate_pending` switches the slot
+  without checking whether anything is still running from it
+  (`updates.py:205–229`). If MCP called it, opening Desktop could switch slots
+  under a running `serve`, and later staging would wipe the old slot. So
+  `microclaw-mcp.cmd` runs the **current** slot in the foreground, never through
+  `Start-Process`, because the host owns the pipes. Activation and the health
+  rollback stay with `updater-launcher.ps1`. **Only `install.bat` writes
+  `microclaw-mcp.cmd`** (design/58).
+- **Staging must not wipe a slot that MCP is still using.** It has to know a slot
+  is in use by an MCP process before it rebuilds it. 92c owns this.
+- **Both builders install the `mcp` extra.** `install.bat` (every branch,
+  including the extension fallback) and `stage_inactive_slot` install it, and
+  the pre-publication smoke check imports the MCP entry point too. An install
+  that predates 92 gets it from the next `install.bat`.
 
 Every tool description fits Claude Code's 4,096-char cap (longest:
-`run_adaptive_survey` at 2,116 chars), so no tool needs a change for this.
+`run_adaptive_survey` at 2,116 chars).
 
-### D2 — the system prompt is the result of a `start` tool
+### D2 — a `microclaw_start` tool delivers the onboarding
 
-Tool results are the only channel that reached the model in both tabs. So:
-- `microclaw_start` returns `agent._system_blocks()` as text (~36 K chars, ~9 K
-  tokens, under Claude Code's 25 K-token output cap), followed by a short
-  system-state summary.
-- `instructions` is one paragraph, well under 4,096 chars: *call
-  `microclaw_start` before any other MicroClaw tool*. The tool's name and
-  description say the same thing, because Chat drops `instructions` and shows
-  only tool names.
-- The same text is also published as the MCP prompt `start`, for the Chat "+"
+The Code tab cuts `instructions` at ~4,096 characters and Chat's model did not
+see them at all, so the 36 K-char system prompt goes in a tool result.
+
+- `microclaw_start` returns the current, mode-aware `_system_blocks()` (setup
+  guidance or the rig interview, the knowledge base, skill discovery), flattened
+  to text, plus a system-state summary. It is repeatable: a new conversation
+  calls it, and so does one after the knowledge base or skills change.
+- `instructions` is one short paragraph telling the model to call
+  `microclaw_start` first. The tool's name and description say the same thing,
+  because Chat may show only tool names.
+- The same text is also published as the MCP prompt `start`, for Chat's "+"
   menu.
-- The first hardware tool called in a process where `microclaw_start` has not
-  run refuses once, naming `microclaw_start`. The check is per process, not per
-  conversation, because the two tabs share a process (fact 3). It cannot be per
-  conversation.
-- **Owed in 92a:** an audit of `SYSTEM_PROMPT` for text about MicroClaw's own
-  loop (browser confirmations, compaction, the Stop button). Under MCP that text
-  is false, so it gets a host variant, never a second prompt.
+- **No start-first enforcement.** One process can serve several conversations,
+  and MCP gives no conversation id, so "this conversation has not called start"
+  cannot be known. Safety comes from dispatch and the tool guards, as it does in
+  serve. The gate measures whether the model calls `start` first.
+- **Owed in 92a:**
+  - Audit `SYSTEM_PROMPT` for text about MicroClaw's own loop (browser
+    confirmations, compaction, the Stop button). That text becomes a host
+    variant of the same prompt, never a second prompt.
+  - Check what rig and sample knowledge leaves the PC.
+  - Test a 36 K-char tool result through a real host; the probe only tested it
+    as a prompt.
 
-### D3 — confirmations open a window on the microscope PC *(needs agreement)*
+### D3 — confirmations: a Tk window on the microscope PC *(needs agreement)*
 
-Neither tab supports elicitation, so in MCP mode `tools.CONFIRM_FN` is a **Tk
-yes/no window on the microscope PC**. It reuses serve's decision record and
-`SESSION_GRANTS`, and it defaults to deny when the window is closed or the
-deadline passes. The model gets only the outcome and has no way to approve.
-Desktop's own per-tool permission (fact R3) is **not** a confirmation: it gates
-calling a tool, not a specific action, and "Always allow" removes it.
+Neither tab supported elicitation, so in MCP mode `tools.CONFIRM_FN` opens a yes/no
+window on the microscope PC. The model gets only the outcome and has no way to
+approve.
 
-There is one channel for every host, Claude Code included, even though Claude
-Code supports elicitation. Two channels would mean two paths to review and test.
-Tk under a uv-managed Python was verified on the demo machine by design/84b, but
-in a fixture interpreter. **92a's gate must show it from the slot's Python.**
+- **The window has one owner.** A single thread owns Tk and keeps its event loop
+  running. Requests and replies cross threads through a queue.
+- **A pending approval can be cancelled.** These all invalidate it: an explicit
+  stop, the deadline, closing the window, losing the host connection, and
+  process exit. A click that arrives after that is rejected. Job status shows
+  `awaiting_confirmation`.
+- **Decisions are one-shot in 92b.** There is no "allow for this session": in a
+  process both tabs share, a standing grant from one conversation could approve
+  an action in another. Each decision is recorded with the fields of serve's
+  decision record, plus the job, the call and "decided at the microscope PC".
+- **The existing confirmation rules are unchanged.** Every current gate and its
+  decline stay as they are. Disclosures stay on the event sink and never become
+  prompts (`CLAUDE.md`, the 60b lesson).
+- Desktop's own per-tool permission is **not** a confirmation: it gates calling a
+  tool, not a specific action, and "Always allow" removes it.
+- **One channel on every host**, Claude Code included. design/84b showed Tk only
+  in a fixture interpreter, so 92a must show it from the slot's Python, launched
+  by Desktop.
 
-Rejected for now: an MCP Apps approval card. Chat declares
-`io.modelcontextprotocol/ui`, but it was not probed, and in Chat it would render
-in a cloud conversation rather than on the instrument.
+### D4 — jobs, Stop, and what runs during a job *(needs agreement)*
 
-### D4 — long calls return a job; a host cancel detaches *(needs agreement)*
+The model gave up on a Chat call after 140 s, and an acquisition can take
+hours. Calls that touch hardware run on **one long-lived worker thread**, which
+also owns the controller, so hardware calls stay serialized as they are in
+serve.
 
-A Chat call cannot outlive 140 s, and an acquisition can take hours. Every tool
-call runs on a worker thread:
-- The MCP handler waits **100 s**. If the call is not done, it returns
-  `{"status": "running", "job_id", "progress"}`, using the progress text the
-  event sink already produces.
-- `microclaw_wait(job_id)` blocks up to 100 s more and returns the result or a
-  new snapshot. `microclaw_stop(job_id)` sets the same cancel that serve's Stop
-  button sets.
-- **A host cancellation detaches; it never stops hardware.** The 180 s cancel
-  arrived with nobody pressing anything, so a cancel does not mean "the person
-  wants this stopped".
-- **One job at a time.** While a job runs, every tool except
-  `microclaw_wait`, `microclaw_stop` and `microclaw_start` refuses with the
-  job id. Fact 2 shows a retry landing on a run that is still going. This is a
-  guard on in-flight hardware, not a session lock: a second launch is a second
-  process and trips over nothing.
-- When the host sends a progress token (the Code tab), the same progress also
-  goes out through `report_progress`.
+- **Long calls become jobs.** The MCP handler waits 100 s. A call that has not
+  finished returns `{"status": "running", "job_id", "progress",
+  "awaiting_confirmation"}`. `microclaw_wait(job_id)` waits up to 100 s more.
+  `microclaw_jobs()` lists the active job and the last finished one, so a lost
+  reply never loses the job id.
+- **Progress comes from the existing event sink.** `execute_tool` already takes
+  the sink, a diagnostic writer, the session id and the call id. The sink feeds
+  job status, and `report_progress` when a call carries a token. That keeps
+  disclosures and failures visible to the model, not just on stderr.
+- **A host cancel detaches the request; it never stops hardware.** The 180 s
+  cancel came with nobody pressing anything.
+- **`microclaw_stop(job_id)` sets the same `cancel` event that serve's Stop
+  button sets, and promises nothing more.** Studio MDA honours it. The ordinary
+  timelapse/z-stack wait loop does not (`tools.py:5027–5067`). That is true of
+  serve today, and it is the subject of **R65/R01**, not new to MCP. The stop
+  result says which of the two happened.
+- **While a job runs, a call that needs the bridge refuses** and names the job.
+  Calls that don't touch the bridge, such as the knowledge base, still run.
+  `microclaw_start` uses cached state while busy. Whether the existing
+  teardown/pending-acquisition state already gives this admission check is
+  92b's first question. Reuse it before adding anything.
+- **If the process dies, the job dies with it.** The probe saw a server exit
+  next to a cancellation. A restarted server reports the last job it can
+  reconstruct from the existing pending-acquisition record and the hardware
+  state, and never claims a run is still going.
+- **Two clients** (Desktop and the Claude Code CLI, or MCP and `serve`) behave
+  the same as two `serve` launches today. There is no instrument lock, by the
+  `CLAUDE.md` rule. The gate states what it measured.
 
-### D5 — images, the session record and export: no new mechanism
+### D5 — images and export
 
-Image blocks the loop already returns become MCP `ImageContent`; both tabs saw
-them, at up to 2.47 MB. One server process keeps one session record, so
-`export_session_script` works unchanged. It covers everything both tabs did in
-that process, which is fact 3, and is said in the export header.
+- **Images.** Image results the loop already produces (base64 + MIME,
+  `image_analysis.py:539–563`) become MCP `ImageContent`. Their structured text
+  is kept as well, because export reads it.
+- **Export.** It reads `records=` the way the agent loop builds them, and matches
+  each `tool_use` to its `tool_result` by id (`agent.py:1490–1536`). The server
+  writes one record per call, holding the call's **final** outcome: never a
+  `running` snapshot, and never a `wait` as a call of its own.
+- **One process, one record.** An export covers every conversation the process
+  served, and the script header says so. Separate ids are kept for diagnostics.
 
 ## Blocks
 
-- **92a — the server.** D1 without registration, plus D2–D5. Tests drive the real
-  stdio server with the `mcp` SDK client: a host without elicitation, a call
-  that outlives 100 s, a host cancel that must not stop the worker, a second
-  call during a job, start-first refusal, images. Gate on the demo machine,
-  Desktop Chat:
-  - `microclaw_start`
-  - a snap with an image
-  - a confirmation declined, then approved, in the Tk window
-  - a 5-minute timelapse through `microclaw_wait`
-  - `microclaw_stop`
-  - export
-- **92b — install and update.** `microclaw-mcp.cmd`, registration and removal in
-  `install.bat`, and the extras in both builders. Gate: a fresh install, a
-  Desktop restart, a call, then an update to the other slot and a call that
-  runs the new slot.
+Each block has its own branch, PR, gate and ledger row.
+
+**92a — launch.** `microclaw mcp` with D1's startup checks, D2, read-only
+tools, images, and a clean stdio stream. Demo-machine gate:
+- Desktop launches the server.
+- `microclaw_start`, then a snap that returns an image.
+- Nothing but JSON-RPC on stdout.
+- A config that refuses startup gets the setup diagnostic.
+- A Tk window shown from the slot's Python under Desktop's launch. It confirms
+  nothing yet; it only proves the window can appear.
+
+**92b — lifecycle.** D3 and D4, with export through D5. Tests drive the real
+stdio server with the `mcp` SDK client:
+- no elicitation
+- a call longer than 100 s
+- a host cancel that leaves the worker running
+- a second call during a job
+- a confirmation cancelled while it is pending
+- a late click
+- a restart
+
+Demo-machine gate:
+- a confirmation declined, then approved
+- a 5-minute timelapse through `microclaw_wait`
+- `microclaw_stop` on Studio MDA (it stops) and on a timelapse (it reports that it
+  did not)
+- disconnect and restart
+- export
+
+**92c — install and update.** `microclaw-mcp.cmd`, Desktop registration (all
+three config locations) and Claude Code registration, removal, the extras in both
+builders, and staging that respects a slot in use by MCP. Demo-machine gate:
+- a fresh install
+- a Desktop restart, then a call
+- an update staged while MCP runs: the live slot is not rebuilt
+- after a restart, the new slot runs
 
 ## Run ledger
 
 | Block | Branch | Start | PR | Status |
 |---|---|---|---|---|
-| probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02 |
-| 92a | — | — | — | waiting on D3/D4 agreement |
-| 92b | — | — | — | after 92a |
+| probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
+| 92a | — | — | — | next |
+| 92b | — | — | — | waiting on D3/D4 agreement |
+| 92c | — | — | — | after 92b |
