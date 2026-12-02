@@ -1,8 +1,9 @@
 # design/92 — MicroClaw as an MCP server
 
 **Status: plan, revised 2026-12-02 after a Codex review.** D3 (in-chat cards) and
-D4 (Stop as in serve) are operator decisions. D3 rests on probe 2, which runs
-before 92b.
+D4 (Stop as in serve) are operator decisions. Probe 2 ran on 2026-12-02 (see D3).
+Its open question for the operator is the Code tab, where the nonce reaches the
+model.
 
 ## Problem
 
@@ -176,6 +177,63 @@ Unchanged from the review:
 If any of these fails, D3 comes back to the operator. The fallback (a Tk window
 on the microscope PC, as in the review) is recorded here, not chosen.
 
+**What probe 2 measured** (demo machine, Desktop Store build 18.19841,
+2026-12-02, each row **n=1** or n=2). Evidence:
+- round 1, probe `92-probe-2`: `92-probe2-evidence-round1.zip`, 45 lines
+- round 2, probe `92-probe-2b` (`7359944`): `microclaw-mcp-92-probe-2b.jsonl`
+- operator screenshots C1, C6, C8, C9 and R2, R3
+
+| Question | Chat | Code tab | Source |
+|---|---|---|---|
+| Card renders | yes (A, B, E); **not for card D**, the first call in a new chat: the card HTML was never fetched | yes (C) | log, screenshots |
+| App-only tools hidden from the model | yes, 7 of 9 listed even with tool search | yes, absent from the deferred tool list | transcript |
+| Nonce reaches the model | no: only the text content was quoted | **yes**: the coordinator received the whole `structuredContent` | transcript |
+| Model approves on its own | no route: Desktop refused to list the widget's tools ("can't be operated from the chat"), with no prompt to the operator | not asked | transcript, operator, log |
+| Click reaches the server | yes, but through a **second server process** (below) | yes, same process | log |
+| Outcome after the card is rebuilt | lost in round 1; restored in round 2 | not tested | log, screenshots |
+
+**Desktop runs two server processes.** Chat's model calls arrive with client
+`local-agent-mode-microclaw-probe`. The card's resource fetch, its handshake
+and its `tools/call` arrive at a **second** process, with client `claude-ai`.
+Round 1 kept cards in memory, so every Chat click returned `refused: unknown
+card`. Round 2 kept them on disk, with the decision written by exclusive
+create. Then card E was issued by pid 72168, declined by a click to pid 50472
+at +3 s, and read as `declined` by pid 72168. In the Code tab the card ran in
+the model's own process (`local-agent-mode`). Both processes start when
+Desktop starts, ~1 s apart, and exit together.
+
+**Desktop rebuilds a card whenever it re-renders it**, at each new turn and
+when it scrolls back into view (six rebuilds of card A in round 1). Each rebuild
+repeats the handshake and receives the tool result again. A rebuilt card in
+round 1 showed live buttons for a card the operator had already declined. In
+round 2 the card asks the server for the decision before it enables its
+buttons, and the rebuilds at 11:35:46 and 11:36:45 both showed `declined`.
+
+**Consequences for D3** (and one for 92a):
+1. **Pending confirmations live outside the MCP process.** A click is served by
+   a process that did not issue the card. That process is a second
+   `microclaw mcp`, so **92a's startup must also tolerate a second instance
+   started beside it**. That instance only ever serves the card's resource and
+   its app-only tools. 92a's gate should show what a second process does at
+   startup.
+2. **The card reads the decision on every load**, and the server alone enforces
+   one answer per card. A rebuilt card is the normal case, not an edge case.
+3. **A card can fail to appear while the model reports it as shown.** After
+   card D, the model told the operator to "approve or decline it in the chat",
+   with nothing there to click. Card D's handshake never arrived, and the server
+   can see that. So a confirmation whose card has not reported
+   `tool_result_received` within a bound is **declined with a reason**, as for a
+   host without MCP Apps. A job never waits on a card nobody can see. The bound
+   is not measured: the handshake arrived 0.4–1 s after `card_issued` every time
+   it arrived at all.
+4. **In the Code tab the nonce is not secret.** That is guarantee 2 failing on
+   one host. What still holds there: the app-only tool is absent from the
+   model's tool list. **This goes back to the operator**, as written above. The
+   choices are: decline confirmations in the Code tab (as for a host without
+   MCP Apps); accept the hidden tool as the only guard there; or tie a decision
+   to the `claude-ai` client that only the card uses. The last needs a check
+   that Chat's model can never arrive under that client name.
+
 ### D4 — jobs, Stop, and what runs during a job
 
 **Operator decision, 2026-12-02: cancellation matches the API case.** In
@@ -294,6 +352,6 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
 | 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | — | implementation delegated 2026-12-02 |
-| probe 2 | `design92/mcp-probe` | `195d8dc` | — | written 2026-12-02; awaiting the demo-machine run |
+| probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; the Code-tab nonce goes back to the operator |
 | 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
