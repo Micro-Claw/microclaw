@@ -262,8 +262,8 @@ CARD_HTML = """<!doctype html>
     protocolVersion: "2026-01-26",
     appInfo: {name: "microclaw-confirmation", version: "1"},
     appCapabilities: {}
-  }).then(() => post({method: "ui/notifications/initialized", params: {}}))
-    .catch(error => { el("outcome").textContent = error.message; });
+  }).catch(error => { el("outcome").textContent = error.message; })
+    .finally(() => post({method: "ui/notifications/initialized", params: {}}));
 })();
 </script>
 </body></html>

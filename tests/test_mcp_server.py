@@ -15,6 +15,7 @@ from microclaw import agent
 
 LAUNCHER = r"""
 import builtins
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -101,6 +102,12 @@ session_startup.connect_live_rig = controller_factory
 session_startup.validate_live_rig = validate_rig
 
 def state(ctrl, guard):
+    if case == "confirmation-without-job":
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            approved = executor.submit(
+                tools.CONFIRM_FN, "Confirm from a fresh thread", "test",
+            ).result()
+        return {"approved": approved}
     with (directory / "state-reads").open("a") as stream:
         stream.write("state\n")
     return {"x_um": 12.5}
@@ -302,6 +309,23 @@ def test_confirmation_declines_without_input(tmp_path):
     assert record["tool_call"]["name"] == "save_knowledge"
 
 
+def test_confirmation_without_mcp_job_is_declined_and_audited(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "confirmation-without-job", ui=True) as client:
+                await client.initialize()
+                state = _payload(await client.call_tool("get_system_state"))
+                assert state == {"approved": False}
+
+    asyncio.run(run())
+    record, = _audit_records(tmp_path)
+    assert record["job_id"] is None
+    assert record["tool_call"] is None
+    assert record["decision"] == "declined: No MCP job owns this confirmation."
+    assert record["summary"] == "Confirm from a fresh thread"
+    assert record["kind"] == "test"
+
+
 def test_mcp_does_not_register_shortcut_pause(tmp_path):
     async def run():
         with anyio.fail_after(20):
@@ -411,7 +435,7 @@ def test_running_job_wait_admission_progress_and_restart(tmp_path):
                 assert "test_sample" in knowledge.content[0].text
                 start = await client.call_tool("microclaw_start")
                 assert '"x_um": 12.5' in start.content[0].text
-                dispatches = (tmp_path / "dispatches").read_text()
+                dispatches = (tmp_path / "dispatches").read_text(encoding="utf-8")
                 waiter = asyncio.create_task(client.call_tool("microclaw_wait", job))
                 with anyio.fail_after(0.24):
                     await anyio.sleep(0.04)
@@ -421,9 +445,9 @@ def test_running_job_wait_admission_progress_and_restart(tmp_path):
                 stopped = _payload(await client.call_tool("microclaw_stop", job))
                 assert stopped["status"] == "finished"
                 assert stopped.get("stop_honoured") is not True
-                assert (tmp_path / "dispatches").read_text() == dispatches
-                assert (tmp_path / "state-reads").read_text().splitlines() == ["state"]
-                assert (tmp_path / "acquisition-calls").read_text().splitlines() == ["run_mda"]
+                assert (tmp_path / "dispatches").read_text(encoding="utf-8") == dispatches
+                assert (tmp_path / "state-reads").read_text(encoding="utf-8").splitlines() == ["state"]
+                assert (tmp_path / "acquisition-calls").read_text(encoding="utf-8").splitlines() == ["run_mda"]
             async with _client(tmp_path) as restarted:
                 await restarted.initialize()
                 state = _payload(await restarted.call_tool("microclaw_jobs"))
@@ -510,12 +534,16 @@ def test_confirmation_visible_and_answered_through_second_process(tmp_path):
 
                 job, card, nonce = await _issue_card(model)
                 answer = {**card, "nonce": nonce, "approve": True}
-                assert "error" in _payload(await model.call_tool("microclaw_answer", answer))
                 stored, = tmp_path.rglob(f'{card["card_id"]}.json')
-                assert nonce not in stored.read_text()
+                assert nonce not in stored.read_text(encoding="utf-8")
                 assert "error" in _payload(await app.call_tool("microclaw_answer", answer))
                 event = {**card, "event": "tool_result_received"}
                 assert _payload(await app.call_tool("microclaw_card_event", event))["visible"]
+                refused = _payload(await model.call_tool("microclaw_answer", answer))
+                assert "Code tab" in refused["error"]
+                assert _payload(await app.call_tool("microclaw_card_status", card)) == {
+                    "decision": None, "visible": True,
+                }
                 assert _payload(await app.call_tool("microclaw_answer", answer)) == {"decision": "approved"}
                 assert "error" not in await _finish(model, job)
                 restored = _payload(await app.call_tool("microclaw_card_status", card))
@@ -527,7 +555,7 @@ def test_confirmation_visible_and_answered_through_second_process(tmp_path):
                 assert record["decision"] == "approved"
 
     asyncio.run(run())
-    assert "new_sample" in (tmp_path / "knowledge.yaml").read_text()
+    assert "new_sample" in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")
     assert not (tmp_path / "elicitation-called").exists()
 
 
@@ -571,4 +599,4 @@ def test_confirmation_declined_and_late_click_refused(tmp_path, resolution):
                 assert record["decision"] == after
 
     asyncio.run(run())
-    assert "new_sample" not in (tmp_path / "knowledge.yaml").read_text()
+    assert "new_sample" not in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")

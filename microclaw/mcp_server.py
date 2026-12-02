@@ -261,7 +261,21 @@ async def _serve(args, stdin, stdout):
     ]
 
     def confirm(summary, kind="action", subject=None, *, grant_metadata=None):
-        job = worker_context.job
+        job = getattr(worker_context, "job", None)
+
+        def decided(decision, confirmation_id, identity):
+            record = audit.append(confirmation_record(
+                summary=summary, kind=kind, subject=subject, decision=decision,
+                confirmation_id=confirmation_id, identity=identity,
+                job_id=job.id if job else None,
+                tool_call={"name": job.name, "arguments": job.arguments} if job else None,
+            ))
+            print("[microclaw] Confirmation audit: " + json.dumps(record, sort_keys=True), file=sys.stderr)
+            return decision == "approved"
+
+        if job is None:
+            return decided("declined: No MCP job owns this confirmation.", uuid.uuid4().hex, "unknown")
+
         card = Card(cards, summary, CARD_HANDSHAKE_TIMEOUT_S)
         identity = job.client
         with job.lock:
@@ -285,13 +299,7 @@ async def _serve(args, stdin, stdout):
             job.stop_honoured = True
         if decision.startswith("declined:"):
             job.decline_reason = decision.partition(":")[2].strip()
-        record = audit.append(confirmation_record(
-            summary=summary, kind=kind, subject=subject, decision=decision,
-            confirmation_id=card.id, identity=identity, job_id=job.id,
-            tool_call={"name": job.name, "arguments": job.arguments},
-        ))
-        print("[microclaw] Confirmation audit: " + json.dumps(record, sort_keys=True), file=sys.stderr)
-        return decision == "approved"
+        return decided(decision, card.id, identity)
 
     def finish(job, result, error):
         nonlocal cached_state
