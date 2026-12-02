@@ -2,8 +2,8 @@
 
 **Status: plan, revised 2026-12-02 after a Codex review.** D3 (in-chat cards) and
 D4 (Stop as in serve) are operator decisions. Probe 2 ran on 2026-12-02 (see D3).
-Its open question for the operator is the Code tab, where the nonce reaches the
-model.
+In the Code tab, where the nonce reaches the model, confirmations are declined
+(operator decision, 2026-12-02).
 
 ## Problem
 
@@ -226,13 +226,23 @@ buttons, and the rebuilds at 11:35:46 and 11:36:45 both showed `declined`.
    host without MCP Apps. A job never waits on a card nobody can see. The bound
    is not measured: the handshake arrived 0.4–1 s after `card_issued` every time
    it arrived at all.
-4. **In the Code tab the nonce is not secret.** That is guarantee 2 failing on
-   one host. What still holds there: the app-only tool is absent from the
-   model's tool list. **This goes back to the operator**, as written above. The
-   choices are: decline confirmations in the Code tab (as for a host without
-   MCP Apps); accept the hidden tool as the only guard there; or tie a decision
-   to the `claude-ai` client that only the card uses. The last needs a check
-   that Chat's model can never arrive under that client name.
+4. **In the Code tab the nonce is not secret**, so guarantee 2 fails on that
+   host. **Operator decision, 2026-12-02: confirmations are declined in the
+   Code tab**, with a reason that names it and points to Chat, as for a host
+   without MCP Apps.
+
+   **How the server tells the two apart.** The model connection looks the same
+   in both tabs. Each arrives as `local-agent-mode-microclaw-probe` 1.0.0, with
+   protocol `2025-11-25` and the same capabilities (round-1 log). The one
+   observed difference besides the progress token is where the **card's own**
+   calls come from. In Chat they come through a separate connection with
+   client `claude-ai`. In the Code tab they come through the model's own
+   connection. So the rule is: `microclaw_answer` is honoured only on a
+   `claude-ai` connection, and on any other connection the confirmation is
+   declined with that reason. This is n=1 per tab on one Desktop build.
+   Chat's model never arrived as `claude-ai` in either round. 92b's gate
+   repeats both tabs, and the rule names the client string in one place so a
+   Desktop update that changes it fails loudly, not silently.
 
 ### D4 — jobs, Stop, and what runs during a job
 
@@ -352,6 +362,6 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
 | 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | — | implementation delegated 2026-12-02 |
-| probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; the Code-tab nonce goes back to the operator |
+| probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
