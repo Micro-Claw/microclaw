@@ -261,7 +261,7 @@ guard. A long acquisition can outlast the host's 140 s until 92b adds jobs, and
 - Nothing but JSON-RPC on stdout.
 - A config that refuses startup gets the setup diagnostic.
 
-**92b — lifecycle.** D3 and D4, with export through D5. Tests drive the real
+**92b — lifecycle.** D3 and D4, with export through D5. Found in 92a: `run_mda`'s schema still describes the browser Stop button, so it needs host-neutral wording once Stop works over MCP. Tests drive the real
 stdio server with the `mcp` SDK client:
 - no elicitation
 - a call longer than 100 s
@@ -293,7 +293,7 @@ builders, and staging that respects a slot in use by MCP. Demo-machine gate:
 | Block | Branch | Start | PR | Status |
 |---|---|---|---|---|
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
-| 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | — | implementation delegated 2026-12-02 |
+| 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | reviewed; demo gate `design/92a-gate.md` owed |
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | written 2026-12-02; awaiting the demo-machine run |
 | 92b | — | — | — | after probe 2 |
 | 92c | — | — | — | after 92b |
