@@ -399,9 +399,14 @@ def main() -> int:
     with (out / "limbs.jsonl").open("a", encoding="utf-8") as f:
         for r in RESULTS:
             f.write(json.dumps({"phase": args.phase, "at": NOW.isoformat(), "limb": r}) + "\n")
-    scored = [r for r in RESULTS if r[1] != "MEASURED"]
+    # A machine without Claude Code (I3, R2) or with a workspace_dir (I8) cannot
+    # exercise that limb by design; the runbook says so. Every other NOT EXERCISED
+    # means the gate's subject was missing and still fails the phase.
+    optional = [r for r in RESULTS if r[1] == "NOT EXERCISED" and r[0].split()[0] in ("I3", "I8", "R2")]
+    scored = [r for r in RESULTS if r[1] != "MEASURED" and r not in optional]
     failed = [r for r in scored if r[1] != "PASS"]
-    print(f"\n{len(scored) - len(failed)} of {len(scored)} scored limbs passed")
+    print(f"\n{len(scored) - len(failed)} of {len(scored)} scored limbs passed"
+          + (f"; not exercised on this machine by design: {[r[0].split()[0] for r in optional]}" if optional else ""))
     print(f"PHASE {args.phase.upper()} PASSED" if not failed else f"PHASE {args.phase.upper()}: NOT ALL PASSED")
     return 1 if failed else 0
 

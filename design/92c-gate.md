@@ -56,7 +56,7 @@ else starts the server.
 |---|---|
 | I1 | `microclaw-mcp.cmd` in `%LOCALAPPDATA%\microclaw` is the branch's file |
 | I2 | every Desktop config holds `microclaw` = `cmd.exe /d /c ...\microclaw-mcp.cmd` |
-| I3 | Claude Code has it (NOT EXERCISED if `claude` is not installed) |
+| I3 | Claude Code has it (NOT EXERCISED if `claude` is not installed; does not fail the phase, nor does I8's or R2's) |
 | I4 | MEASURED: seconds from spawn to the first answer (R168) |
 | I5 | the registered command serves the full tool list |
 | I6 | MEASURED: a second start, for comparison |
