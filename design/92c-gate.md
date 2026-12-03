@@ -31,10 +31,12 @@ from `[7/8]` to the end**, then press a key. Then:
 ```powershell
 $mc = "$env:LOCALAPPDATA\microclaw"
 $py = "$mc\env-$((Get-Content $mc\active-slot.txt).Trim())\Scripts\python.exe"
-& $py -c "import microclaw, mcp; print('SLOT PYTHON', microclaw.__file__)"
+& $py -P -c "import microclaw, mcp; print('SLOT PYTHON', microclaw.__file__)"
 ```
 
-The last line must name a file under `...\AppData\Local\microclaw\env-`.
+The last line must name a file under `...\AppData\Local\microclaw\env-`. (`-P`
+keeps the clone's own `microclaw\` folder, which is the current directory, off
+the import path.)
 
 ## 2 — automated install limbs (Desktop still quit)
 
