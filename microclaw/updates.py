@@ -343,30 +343,33 @@ def _slot_in_use(target: Path) -> bool:
         capacity *= 2
 
     image = ctypes.create_unicode_buffer(32768)
+    inspected = 0
     for pid in pids[:returned.value // ctypes.sizeof(wintypes.DWORD)]:
         if not pid:
             continue
+        # A process this user cannot open or name is skipped, whatever the
+        # error: windows-latest refuses some system processes with
+        # ERROR_GEN_FAILURE (31), not only ACCESS_DENIED, and failing closed on
+        # that would defer every update forever.  What must be seen is a uv
+        # trampoline the user launched, and the user's own processes always
+        # allow PROCESS_QUERY_LIMITED_INFORMATION.
         handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
         if not handle:
-            error = ctypes.get_last_error()
-            # Protected processes and PIDs that vanished since enumeration
-            # are expected. User-owned uv trampolines allow this query.
-            if error in (5, 87):  # ACCESS_DENIED, INVALID_PARAMETER
-                continue
-            raise ctypes.WinError(error)
+            continue
         try:
             length = wintypes.DWORD(len(image))
             if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
-                error = ctypes.get_last_error()
-                if error in (6, 87, 1168):  # INVALID_HANDLE, INVALID_PARAMETER, NOT_FOUND
-                    continue
-                raise ctypes.WinError(error)
+                continue
+            inspected += 1
             # uv's trampoline stays in Scripts even when its child interpreter
             # runs from the shared uv Python directory.
             if Path(image.value).is_relative_to(target):
                 return True
         finally:
             kernel32.CloseHandle(handle)
+    if not inspected:
+        # Not even this process could be named: the check did not run.
+        raise OSError("no running process could be inspected")
     return False
 
 

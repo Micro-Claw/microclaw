@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -802,6 +803,34 @@ def test_staging_defers_before_running_uv_and_can_retry(tmp_path, monkeypatch, e
     monkeypatch.setattr(updates, "_slot_in_use", lambda target: False)
     updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe")
     assert updates.load_state(state_path)["staging"]["status"] == "staged"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real process enumeration is Windows-only")
+def test_real_slot_check_sees_a_process_running_from_the_slot(tmp_path):
+    """Drive the real ctypes enumeration on a real Windows process list.
+
+    windows-latest refuses to name some system processes with
+    ERROR_GEN_FAILURE (31); the first version failed closed on that, so every
+    update would have been deferred on every machine. A copied ping.exe stands
+    in for the uv trampoline: a self-contained executable whose image path is
+    inside the slot's Scripts folder.
+    """
+    slot = tmp_path.resolve() / "env-b"
+    scripts = slot / "Scripts"
+    scripts.mkdir(parents=True)
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    shutil.copy2(system32 / "PING.EXE", scripts / "microclaw.exe")
+    assert updates._slot_in_use(slot) is False          # also: the check ran without raising
+    child = subprocess.Popen([str(scripts / "microclaw.exe"), "-n", "60", "127.0.0.1"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL)
+    try:
+        assert updates._slot_in_use(slot) is True
+        assert updates._slot_in_use(tmp_path.resolve() / "env-a") is False
+    finally:
+        child.kill()
+        child.wait(timeout=30)
+    assert updates._slot_in_use(slot) is False
 
 
 def test_a_slot_that_cannot_import_serve_is_never_published_as_pending(tmp_path, monkeypatch):
