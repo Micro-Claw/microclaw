@@ -270,9 +270,9 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R154` | [The metrics reader's cost above ~1,300 lines/s is unmeasured on Windows](#r154) | LOW | SMALL |  |
 | `R157` | [On a slowed demo machine, a disk-following package moves MDA frames onto a ~21 ms gap](#r157) | MEDIUM | SMALL |  |
 | `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
-| `R167` | [Under MCP, a relative output path resolves against Desktop's working directory](#r167) | MEDIUM | SMALL |  |
+| ~~`R167`~~ | ~~[Under MCP, a relative output path resolves against Desktop's working directory](#r167)~~ | — | — | **CLOSED 2026-12-03 by `design/92` 92c (PR #68)** |
 | `R168` | [A new install's first `microclaw mcp` start took more than 120 s to answer](#r168) | MEDIUM | SMALL |  |
-| `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM | 92c |
+| `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM |  |
 | `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
@@ -3530,6 +3530,7 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
+- **Status** — **CLOSED 2026-12-03 by 92c (PR #68).** `microclaw-mcp.cmd` changes to `%LOCALAPPDATA%\microclaw` before it starts the server. 92c gate I8: a relative `write_text_file` landed there and not in `system32`.
 
 ### R168 — A new install's first `microclaw mcp` start took more than 120 s to answer
 
@@ -3539,23 +3540,25 @@ the model" as the actual blast radius.
 - **Why it matters** — Desktop has its own connection timeout. If a fresh install's first start exceeds it, the connector shows as failed on the user's first try.
 - **What a fix would look like** — measure Desktop's timeout and a fresh install's first start, split into import and connect time. If the start is too slow, 92c's installer warms the environment (for example, compiles bytecode) before it registers the server.
 - **Where** — DEMO.
-- **Block** — `design/92` 92c.
+- **Block** — NONE. 92c did not settle it.
 - **Importance** — MEDIUM: n=1.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
+- **92c gate, 2026-12-03** — first start after `install.bat` 2.2 s, second 2.1 s, and Desktop connected first time. But that install was an upgrade that reused the environment, so only the reinstalled package was cold. A brand-new venv's first start is still unmeasured. Settle it with a demo-machine install into an empty `%LOCALAPPDATA%\microclaw`.
 
 ### R169 — Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes
 
-**Desktop's quit terminates the server process; it does not close its input.**
+**Desktop's quit closes the server's input, then terminates the process before a running job ends** (92c measured the first half; 92b's headline said the opposite).
 
 - **What happened** — 92b gate G8, both rounds: a 12-frame, 10 s timelapse; Desktop quit ~20 s in. Afterwards no `microclaw mcp` process was left (round 2, listing run twice). The acquisition record stops at frame 3 with no finish, writer or teardown record, while the dataset holds 12 of 12: AcqEngJ ran the submitted events without the server. B10 tests stdin EOF, after which the server finishes the job; a kill is a different event.
 - **Why it matters** — everything MicroClaw does after the `with` block (restoration, the final record, the reservation close) does not run. Harmless on the demo camera. On a rig, run-scoped state the tool changed stays changed and nothing says so.
 - **What a fix would look like** — measure what Desktop does on quit (any stdin close or signal before the kill, and the grace period). If there is a window, finish restoration in it. Otherwise the recovered-job report names the run-scoped state that may not have been restored, from the run's own records.
 - **Where** — DEMO.
-- **Block** — `design/92` 92c (install and Desktop registration).
-- **Importance** — MEDIUM: n=2 on the demo camera; the rig consequence is inferred, not observed.
+- **Block** — NONE. 92c measured it and did not fix it.
+- **Importance** — MEDIUM: n=3 on the demo camera; the rig consequence is inferred, not observed.
 - **Effort** — MEDIUM
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+- **92c gate Q2, 2026-12-03** — same 12-frame, 10 s timelapse, quit ~17 s in. The record holds frames 1 and 2 (13:53:58, 13:54:08), then `server_stdin_eof` at 13:54:15.5, then nothing: no signal record, no finish, no teardown, and no process left. The dataset holds 12 of 12, last written 13:55:48. So Desktop gives a window after EOF but kills within **93 s** of it, and only an upper bound is known: Desktop wrote no MCP log to time the kill. The fix shape above stands. Restoration can start at EOF instead of waiting for the job, but a run longer than the window still needs the recovered-job report.
 
 ### R170 — A recovered MCP job does not count the frames its dataset holds
 
@@ -3585,9 +3588,10 @@ the model" as the actual blast radius.
 - **Why it matters** — a snap is an exposure. On the demo camera it is free; on a sample it is an unrequested dose, the same class as R27 (live view started unprompted).
 - **What a fix would look like** — check whether the host prompt's guidance against unrequested exposure (R27's) reaches the model under MCP via `microclaw_start`; replay the opening on recorded payloads before changing wording.
 - **Where** — DEMO.
-- **Importance** — MEDIUM: n=1, a dose class.
+- **Importance** — MEDIUM: n=2, a dose class.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+- **92c gate G2, 2026-12-03** — the same opening, the same snap. The model justified it in its reply ("This rig runs Micro-Manager's demo configuration, so a snap can't harm a sample"), so it reasoned about dose and decided on its own. Desktop also showed no tool-permission prompt (granted per server name by earlier gates), so nothing stood between the question and the exposure. On a fresh Desktop the first prompt is the only stop, and after "Always allow" there is none.
 
 ### R173 — The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed
 

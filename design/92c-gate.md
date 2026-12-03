@@ -2,8 +2,11 @@
 
 **Machine: the demo machine**, clone `D:\Code\microclaw`, **Windows PowerShell
 5.1**, **Claude Desktop** signed in, **Micro-Manager running** with the demo
-config and its ZMQ server on. About **60 minutes**, most of it waiting on two
-update builds (steps 5 and 7). The demo camera is the only device that acts.
+config and its ZMQ server on. About **30 minutes** (each update build took
+~14 s with uv's cache warm, minutes without). The demo camera is the only device
+that acts. Run the commands in an ordinary PowerShell window, **not** a shell
+started from inside Claude Desktop: Windows redirects `%APPDATA%` inside
+Desktop's package, so the gate would read one config file twice.
 
 This is the first design/92 gate that tests the **installed** slot: no gate
 venv. Every gate command runs the slot's own Python, through `$py`, which step 1
@@ -77,7 +80,8 @@ Get-Content block92c-slot1.log -Tail 4
 ```
 
 Must end **PHASE SLOT PASSED**. Open a **new chat** and send
-`What is on the microscope right now?` (**Always allow** each tool). **(G2)**
+`What is on the microscope right now?` (if Desktop asks permission for a tool,
+**Always allow**; if it does not, note that). **(G2)**
 Copy the reply. It should mention the 10 ms exposure.
 
 ## 4 — quit Desktop mid-acquisition (R169 measurement)
@@ -112,7 +116,7 @@ cd D:\Code\microclaw
 Get-Content block92c-stage1.log -Tail 4
 ```
 
-This builds the other slot for real, about 5 minutes. Must end **PHASE STAGE
+This builds the other slot for real (14 s on the demo machine). Must end **PHASE STAGE
 PASSED** (U2).
 
 ## 6 — activate it, keeping Desktop open
@@ -150,7 +154,8 @@ Get-Content block92c-stage3.log -Tail 4
 ```
 
 Both must end **PASSED**: Desktop now runs the new slot, and the old one builds
-once nothing uses it (another ~5 minutes).
+once nothing uses it (13 s on the demo machine). Each server shows as two
+processes, `microclaw.exe` and its `python.exe`.
 
 ## 8 — removal, then put it back
 
@@ -167,6 +172,9 @@ Get-Content block92c-removed.log -Tail 4
 `removed` must end **PHASE REMOVED PASSED**. The last command registers it again.
 
 ## 9 — collect
+
+Close the `g4` viewer window in Micro-Manager first: it holds the dataset's
+`.tif` open and the last line cannot delete it.
 
 ```powershell
 cd D:\Code\microclaw

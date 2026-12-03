@@ -12113,3 +12113,33 @@ dev venv). Gate: round 1 B4 FAIL (gate defect), then 12/12 and G1–G9 with five
 product findings; round 2 12/12 and G3, G7, G8 pass. Card handshake bound
 raised from a 30 s guess to 60 s after a 16.0 s sample.
 
+
+## design/92 block 92c — install, registration, update, quit (PR #68)
+
+**A check command written for one directory gets run from another.** Step 1's
+`python -c "import microclaw"` was meant to prove the slot's interpreter and
+was run from the clone, where the clone's own `microclaw\` folder came first on
+the path. A correct install looked wrong. `-P` fixes it. Run a runbook line from
+the directory the runbook tells the operator to stand in.
+
+**NOT EXERCISED has two meanings, and a gate must not score them alike.** The
+summary failed the install phase over I3, which the runbook itself says is NOT
+EXERCISED on a machine without Claude Code. Treating every NOT EXERCISED as a
+pass would be worse: S1 or U1 without their subject is a gate that measured
+nothing. The fix names the three limbs whose absence is a machine fact (I3, I8,
+R2) and keeps every other one failing.
+
+**The coordinator's shell is not the operator's shell.** A rerun from a shell
+inside Claude Desktop found a third Desktop config. It did not exist: Windows
+redirects `%APPDATA%` inside the app's package, so one file was read twice. The
+operator's own runs found two, which is right. Scoring from a different process
+context is scoring a different machine.
+
+**Measure the event before writing its headline.** R169 said Desktop kills
+the server without closing its input. 92c's records show stdin EOF first, then
+a kill within 93 s. The fix it suggested (restore inside the window) depends on
+exactly that difference.
+
+**Counts.** One trip, every phase passed after two gate fixes made on the
+machine (`41f16bb`, `a712ccf`). No product defect. CI on `a712ccf`: Ubuntu
+passed, Windows still running when this was written.
