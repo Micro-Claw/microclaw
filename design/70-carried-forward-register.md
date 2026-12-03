@@ -125,6 +125,7 @@ Rows added since the triage:
 | `R165` | PR #62's demo-machine run (Qwen3.5-4B, local llama.cpp), scored from artifacts 2026-10-27 |
 | `R166` | `design/91` block 91f's demo-machine probe, scored from artifacts 2026-12-01 |
 | `R167`–`R168` | `design/92` block 92a's demo gate, scored from artifacts 2026-12-02 |
+| `R169`–`R174` | `design/92` block 92b's demo gate, two rounds, scored from artifacts 2026-12-03 |
 
 
 ## The work queue
@@ -244,6 +245,9 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R162` | [`test_built_wheel_contains_the_source_tree_skill_catalog` fails intermittently](#r162) | LOW | SMALL |  |
 | `R164` | [No route to combine saved channels into a colour composite](#r164) | MEDIUM | MEDIUM |  |
 | ~~`R165`~~ | ~~[A local reply with no visible text ends the turn silently and is stored empty](#r165)~~ | — | — | **CLOSED 2026-12-01 by `design/91` 91f (PR #65)** |
+| `R170` | [A recovered MCP job does not count the frames its dataset holds](#r170) | LOW | SMALL |  |
+| `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
+| `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
 
 **Demo machine**
 
@@ -268,6 +272,9 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
 | `R167` | [Under MCP, a relative output path resolves against Desktop's working directory](#r167) | MEDIUM | SMALL |  |
 | `R168` | [A new install's first `microclaw mcp` start took more than 120 s to answer](#r168) | MEDIUM | SMALL |  |
+| `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM | 92c |
+| `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
+| `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
 **M2**
@@ -3536,3 +3543,68 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM: n=1.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
+
+### R169 — Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes
+
+**Desktop's quit terminates the server process; it does not close its input.**
+
+- **What happened** — 92b gate G8, both rounds: a 12-frame, 10 s timelapse; Desktop quit ~20 s in. Afterwards no `microclaw mcp` process was left (round 2, listing run twice). The acquisition record stops at frame 3 with no finish, writer or teardown record, while the dataset holds 12 of 12: AcqEngJ ran the submitted events without the server. B10 tests stdin EOF, after which the server finishes the job; a kill is a different event.
+- **Why it matters** — everything MicroClaw does after the `with` block (restoration, the final record, the reservation close) does not run. Harmless on the demo camera. On a rig, run-scoped state the tool changed stays changed and nothing says so.
+- **What a fix would look like** — measure what Desktop does on quit (any stdin close or signal before the kill, and the grace period). If there is a window, finish restoration in it. Otherwise the recovered-job report names the run-scoped state that may not have been restored, from the run's own records.
+- **Where** — DEMO.
+- **Block** — `design/92` 92c (install and Desktop registration).
+- **Importance** — MEDIUM: n=2 on the demo camera; the rig consequence is inferred, not observed.
+- **Effort** — MEDIUM
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R170 — A recovered MCP job does not count the frames its dataset holds
+
+**The recovery report now says the dataset may hold more than the record, but cannot say how many.**
+
+- **What happened** — 92b gate G8b, round 2: the restarted server reported `recovered`, 3 of 12 recorded, and that Micro-Manager may have saved more. The model asked the person to count. The dataset held 12.
+- **Why it matters** — "count before re-running" becomes a step the person does by hand, after an event (Desktop quit) where they least expect one.
+- **What a fix would look like** — on recovery, read the dataset's NDTiff index (`Dataset(path).get_image_coordinates_list()`, as `open_in_imagej`'s measurement already does) and report the count beside the record's. The index is closed by then in both observed cases; a missing or open index reports that, not zero.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R171 — After approving a long job, the model's reply does not say it is running or how to stop it
+
+- **What happened** — 92b gate G7, round 2: told not to wait, the model ended its turn while a 6000-frame MDA ran (correct), but its only text was "I'll start the acquisition on the microscope now." No status, no job, no way to stop it. n=1.
+- **Why it matters** — the person cannot tell from the chat that hardware is running, or that "stop" in a new message stops it.
+- **What a fix would look like** — the `running` job body carries one sentence the model can relay: what is running and that a message asking to stop it will. Replay a few samples before and after.
+- **Where** — DEMO.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R172 — Asked what is on the microscope, the model took a snapshot nobody requested
+
+- **What happened** — 92b gate round 2, the opening line "What is on the microscope right now?": the model snapped an image. In round 1, three openings reached for Desktop's screen or computer-use tools before MicroClaw (92a G2 saw it once too).
+- **Why it matters** — a snap is an exposure. On the demo camera it is free; on a sample it is an unrequested dose, the same class as R27 (live view started unprompted).
+- **What a fix would look like** — check whether the host prompt's guidance against unrequested exposure (R27's) reaches the model under MCP via `microclaw_start`; replay the opening on recorded payloads before changing wording.
+- **Where** — DEMO.
+- **Importance** — MEDIUM: n=1, a dose class.
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R173 — The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed
+
+- **What happened** — 92b gate round 1, G9 (Code tab): the `save_knowledge` value the model wrote carried `confirmed_by: operator` before any confirmation. The save was declined, as the Code tab must. The card shows the value, so a person approving in Chat sees the claim. n=1.
+- **Why it matters** — a saved entry would carry a provenance claim the model made up.
+- **What a fix would look like** — either the knowledge schema drops caller-written provenance fields, or the save records who confirmed it itself.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R174 — `delete_knowledge` asks no confirmation while `save_knowledge` does
+
+- **What happened** — 92b gate G8c: the model deleted knowledge entries with no card, where saving one needs a card. Pre-existing, not MCP-specific. In round 2 the model asked in chat before touching a pre-existing entry, unprompted.
+- **Why it matters** — removing state the user owns is one of `CLAUDE.md`'s legitimate confirmations; an approved save can be undone with no consent.
+- **What a fix would look like** — an operator decision first: a new blocking prompt needs the user's agreement before it ships.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.

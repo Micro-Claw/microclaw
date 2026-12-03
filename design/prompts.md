@@ -12079,3 +12079,37 @@ held `e2 80 94`.
 **Counts.** Full suite 6034 passed, 107 skipped on the reviewed tree. CI green
 on Ubuntu and Windows before the gate. Gate: round 1 L1 FAIL (cold start), round
 2 L4 FAIL (gate defect), round 3 9/9 and G1–G6 pass.
+
+## design/92 block 92b — jobs, Stop and confirmation cards (PR #67)
+
+**A gate fake that returns a field the real tool never returns is a gate that
+cannot fail.** Round 1's B4 failed with 15 of 15 frames on disk because it read
+`frames_acquired`, which only the selftest's fake returned; B6 passed on the
+same `None` without its check running. The fix scores from the dataset on disk,
+and the fake now writes real NDTiff datasets in the real tool's result shape.
+That is the design/60 lesson (a fake written from our caller) in gate code again.
+
+**A pause-for-the-person design needs the model to make the call that shows the
+pause.** The card is a tool result, so "do not wait for me" meant no card at
+all, and the model then told the person to click something that was not there.
+The unit tests could not see it: they always called `microclaw_wait`. Wording in
+three places (awaiting message, decline reason, host prompt) fixed it in round
+2, n=1.
+
+**Score a recovered run against the dataset, not against the record.** The
+record said 3 of 12 and the disk said 12 of 12, twice; the model offered a
+repeat dose on the record's word. Desktop's quit is a kill, which B10's EOF did
+not cover (R169).
+
+**A demo-machine Claude scored the gate well.** Both rounds' PR comments held
+up when re-scored from the artifacts, including a gate defect found, fixed and
+re-run on the machine (`ddd5d9d`). Its one loss: run 2's gate log and per-process
+stdout were deleted by step 6's cleanup before being zipped once, and the log
+was reconstructed from the session transcript.
+
+**Counts.** Full suite 6049 passed, 107 skipped after the round-1 fixes (one
+failure, R162's wheel test, in a venv without build tooling; it passes in the
+dev venv). Gate: round 1 B4 FAIL (gate defect), then 12/12 and G1–G9 with five
+product findings; round 2 12/12 and G3, G7, G8 pass. Card handshake bound
+raised from a 30 s guess to 60 s after a 16.0 s sample.
+

@@ -39,7 +39,10 @@ EXPORT_REFUSED = (
 )
 JOB_WAIT_S = 100.0
 FINISHED_JOB_LIMIT = 16
-CARD_HANDSHAKE_TIMEOUT_S = 30.0
+# Issue to visible, which includes the model's delay before microclaw_wait:
+# 2.35-16.0 s in Desktop Chat (92b gate, n=6). A longer bound only delays the
+# decline of a card nobody can see.
+CARD_HANDSHAKE_TIMEOUT_S = 60.0
 UI_EXTENSION = "io.modelcontextprotocol/ui"
 
 # Tool schemas and export markers describe the call and its export semantics.
