@@ -467,7 +467,7 @@ phase's PASSED log is a rerun from a shell inside Desktop's package, where
 I4 3.1 s). The operator's own run is `block92c-install-first.log`: 2 locations,
 I4 2.2 s, and only I3 failing, from the scoring defect.
 
-**92e — fresh install.** Owns R168 and R175.
+**92e — fresh install.** Owns R168. Gate only: no product change.
 
 - **R168: a cold first start has not been measured yet.** 92c's 2.2 s came from an
   upgrade that reused the venv. 92e installs into an empty
@@ -478,23 +478,16 @@ I4 2.2 s, and only I3 failing, from the scoring defect.
   time, and a new I4b (`initialize` to `tools/list`) is config plus rig
   connection. The gate needs no product change to split them. uv's cache stays
   warm, so the record says **new venv, warm cache**. The gate does not clear the
-  user's uv cache.
-- **R175: the installer's text, for now.** On a machine with no safety config,
-  neither route works until serve's browser setup has run, and that setup needs an
-  API key or a local model: `microclaw mcp` publishes only `microclaw_start`, which
-  says to run `microclaw serve` (`_startup`). So 92e keeps setup starting by
-  itself and fixes what the installer says: setup runs once in the browser and
-  needs a key or a local model, and after it Claude Desktop runs on the person's
-  Claude subscription with no key. 92f removes the key.
-- **Gate state.** The gate moves aside `%LOCALAPPDATA%\microclaw`, and, for the
-  install only, `%APPDATA%\microclaw\safety_config.yaml` (renamed, never deleted;
-  design/48), so the installer reaches its bridge and setup text. The config goes
-  back before I4, so the timed start runs against the real config. At the end
-  the gate restores the old home, the Desktop configs (from what it saved itself,
-  not from `register-mcp`'s `.bak`), the desktop shortcut and `update-state.json`.
-  It then checks that nothing points into its evidence folder.
+  user's uv cache. If the start is slow, the next step is attributing it, not a
+  fix.
+- **Gate state.** The safety config stays in place, so the installer skips
+  setup (R175's text is 92f's). The gate moves `%LOCALAPPDATA%\microclaw` aside
+  and restores it at the end, together with the Desktop configs (from copies it
+  saved itself, not from `register-mcp`'s `.bak`), the desktop shortcut and
+  `update-state.json`. It then checks that nothing points into its evidence
+  folder.
 
-**92f — setup through Claude Desktop.** Today a fresh machine needs an API key
+**92f — setup through Claude Desktop.** Owns R175. Today a fresh machine needs an API key
 once, for setup, even if the person only uses Desktop. A Claude subscription is
 much easier to get than an API key, so 92f lets `microclaw mcp` run setup
 itself. **It adds no second setup:** it reuses `setup_tools.py`
@@ -538,7 +531,10 @@ before either.
   now confirms with a card in Chat, so the host text should use the normal save
   guidance. Replay the interview opening on a recorded payload before and after
   the change.
-- **Installer (R175's real fix).** Browser setup still starts after the bridge
+- **Installer (R175).** With no safety config, neither route works until setup
+  has run: `microclaw mcp` publishes only `microclaw_start`, which says to run
+  `microclaw serve` (`_startup`). So today's "You need an Anthropic API key" is
+  true, and stays until 92f lands. Browser setup still starts after the bridge
   check, as today, because serve is the primary route. The text before it adds
   the second route: with only a Claude subscription, close this window, restart
   Claude Desktop and ask it to set up MicroClaw. The browser setup needs an API
@@ -562,6 +558,6 @@ before either.
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
-| 92d | — | — | — | after 92b (export over MCP; refuses until then) |
-| 92e | `design92/92e-fresh-install` | `544bc8f` | — | started 2026-12-03; R168 (cold first start) and R175 (installer text, interim) |
-| 92f | — | — | — | planned 2026-12-03 (setup through Desktop; write authority decided by the operator 2026-12-03) |
+| 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
+| 92e | `design92/92e-fresh-install` | `544bc8f` | — | started 2026-12-03; R168 (cold first start), gate only |
+| 92f | — | — | — | planned 2026-12-03; after 92e, before 92d (operator, 2026-12-03); owns R175 |

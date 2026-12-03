@@ -3621,7 +3621,7 @@ the model" as the actual blast radius.
 - **Why it matters** — a user who only wants Desktop is told they need a paid API key and is put into a setup they do not need.
 - **What a fix would look like** — say both routes: Claude Desktop is ready after a restart, and the browser app needs a key. Make the browser setup something the user chooses.
 - **Where** — LOCAL; a demo-machine fresh install shows it.
-- **Block** — `design/92` 92e fixes the text; 92f removes the key (setup through Desktop). Found 2026-12-03: Desktop is not ready without setup either. With no safety config, `microclaw mcp` publishes only `microclaw_start`, which sends the person to `microclaw serve`.
+- **Block** — `design/92` 92f (setup through Desktop, and the installer's text with it). Found 2026-12-03: Desktop is not ready without setup either. With no safety config, `microclaw mcp` publishes only `microclaw_start`, which sends the person to `microclaw serve`.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
