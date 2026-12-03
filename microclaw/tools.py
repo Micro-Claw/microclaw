@@ -4960,6 +4960,11 @@ def _acquire_with_hooks(
             "type": "acquisition_event_submission",
             "dataset_path": dataset_path,
             "frames_planned": plan.frames if plan is not None else None,
+            "restoration_targets": [
+                {key: context[key] for key in ("device", "property", "restore") if key in context}
+                for attribute in ("_named_stage_context", "_property_context")
+                if (context := getattr(hook, attribute, None)) is not None and context["restore"] != "leave"
+            ],
         }, lifecycle=True, publish=False)
         if any(getattr(hook, context, None) is not None
                for context in ("_named_stage_context", "_property_context")):

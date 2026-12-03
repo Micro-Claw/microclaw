@@ -65,6 +65,10 @@ class UpdateError(Exception):
     """An update source was unavailable or failed validation."""
 
 
+class StagingDeferred(UpdateError):
+    """The inactive slot could not be verified safe to replace."""
+
+
 class ComparisonRefused(UpdateError):
     """Staging stopped because the candidate would weaken the reviewed config.
 
@@ -305,6 +309,67 @@ def _windows_process_alive(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
+def _slot_in_use(target: Path) -> bool:
+    # The managed installer and its Scripts/*.exe slots are Windows-only.
+    if sys.platform != "win32":
+        return False
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    enum_processes = ctypes.WinDLL("psapi", use_last_error=True).EnumProcesses
+    dword_pointer = ctypes.POINTER(wintypes.DWORD)
+    enum_processes.argtypes = (dword_pointer, wintypes.DWORD, dword_pointer)
+    enum_processes.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, dword_pointer,
+    )
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    capacity = 1024
+    returned = wintypes.DWORD()
+    while True:
+        pids = (wintypes.DWORD * capacity)()
+        size = ctypes.sizeof(pids)
+        if not enum_processes(pids, size, ctypes.byref(returned)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if returned.value < size:
+            break
+        capacity *= 2
+
+    image = ctypes.create_unicode_buffer(32768)
+    for pid in pids[:returned.value // ctypes.sizeof(wintypes.DWORD)]:
+        if not pid:
+            continue
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            error = ctypes.get_last_error()
+            # Protected processes and PIDs that vanished since enumeration
+            # are expected. User-owned uv trampolines allow this query.
+            if error in (5, 87):  # ACCESS_DENIED, INVALID_PARAMETER
+                continue
+            raise ctypes.WinError(error)
+        try:
+            length = wintypes.DWORD(len(image))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
+                error = ctypes.get_last_error()
+                if error in (6, 87, 1168):  # INVALID_HANDLE, INVALID_PARAMETER, NOT_FOUND
+                    continue
+                raise ctypes.WinError(error)
+            # uv's trampoline stays in Scripts even when its child interpreter
+            # runs from the shared uv Python directory.
+            if Path(image.value).is_relative_to(target):
+                return True
+        finally:
+            kernel32.CloseHandle(handle)
+    return False
+
+
 def wait_for_launcher_health(
     path: str | Path, nonce: str, child_pid: int, *, timeout: float = 30,
     poll_interval: float = 0.1, clock: Callable[[], float] = time.monotonic,
@@ -442,34 +507,39 @@ def stage_inactive_slot(
         # staging never touches, so clearing the inactive slot cannot remove the
         # copy a rollback would return to.
         [str(uv_executable), "venv", "--clear", "--python", "3.12", str(target)],
-        # `[serve]`, exactly as install.bat's MC_SPEC does.  Without the extra
-        # the slot has no fastapi and no uvicorn, so `microclaw serve` -- which
-        # is the only thing the desktop icon ever runs -- exits on its import
-        # guard.  Block 58e's fifth demo gate activated such a slot: the update
-        # succeeded, the restart succeeded, and the application could no longer
-        # start.  An updater that bricks the thing it updates is the worst
-        # failure this design can have.
-        [str(uv_executable), "pip", "install", "--python", str(python),
-         f"{source}[serve]"],
+        # Match install.bat's base extras and bytecode compilation.
+        [str(uv_executable), "pip", "install", "--compile-bytecode", "--python", str(python),
+         f"{source}[serve,mcp]"],
     )
+    try:
+        in_use = _slot_in_use(target)
+        reason = ("MicroClaw is still running from the previous version, for example in Claude Desktop. "
+                  "Quit Claude Desktop, then update again.") if in_use else None
+    except (OSError, AttributeError) as exc:
+        reason = f"MicroClaw could not check whether the previous version is running ({exc}). Try updating again."
+    if reason:
+        state = load_state(base / STATE_NAME) or {}
+        state["staging"] = {"status": "deferred", "commit": candidate.sha, "reason": reason}
+        write_state(state, base / STATE_NAME)
+        raise StagingDeferred(reason)
     extras_error = None
     for index, command in enumerate(commands):
         # Only commands[1], the dependency install above, carries extras.
         # Other uv commands must keep their ordinary build-failure behavior.
         if index == 1 and extras:
-            extra_command = [*command[:-1], f"{source}[serve,{','.join(extras)}]"]
-            completed = subprocess.run(extra_command, capture_output=True, text=True, check=False)
+            extra_command = [*command[:-1], f"{source}[serve,mcp,{','.join(extras)}]"]
+            completed = subprocess.run(extra_command, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
             if completed.returncode:
                 detail = (completed.stderr or completed.stdout or "").strip()
                 extras_error = (
                     f"Update {candidate.sha}: combined extras spec "
-                    f"[serve,{','.join(extras)}] failed; the failure cannot be attributed "
+                    f"[serve,mcp,{','.join(extras)}] failed; the failure cannot be attributed "
                     f"to an individual extension. uv pip exit {completed.returncode}: {detail[-2000:]}"
                 )
                 # Discard the extras failure before the build-failure branch.
-                completed = subprocess.run(command, capture_output=True, text=True, check=False)
+                completed = subprocess.run(command, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
         else:
-            completed = subprocess.run(command, capture_output=True, text=True, check=False)
+            completed = subprocess.run(command, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
         if completed.returncode:
             state = load_state(base / STATE_NAME) or {}
             state["build_error"] = "the update could not be built"
@@ -494,7 +564,7 @@ def stage_inactive_slot(
     # publishes it as pending.  `serve` imports uvicorn lazily, so naming it
     # here is the difference between catching a missing extra and shipping it.
     smoke = subprocess.run(
-        [str(python), "-I", "-c", "import microclaw, microclaw.webserve, uvicorn"],
+        [str(python), "-I", "-c", "import microclaw, microclaw.webserve, uvicorn, microclaw.mcp_server, mcp"],
         capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
     )
     if smoke.returncode:

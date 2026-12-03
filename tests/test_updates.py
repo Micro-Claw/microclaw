@@ -614,7 +614,7 @@ def fake_uv(root, *, classification="ready", classifications=None, seen=None,
             return subprocess.CompletedProcess(command, 0, "", "")
         if command[1] == "pip":
             extras = set(command[-1].rsplit("[", 1)[-1].rstrip("]").split(","))
-            if (fail_extras and extras - {"serve"}) or fail_serve:
+            if (fail_extras and extras - {"serve", "mcp"}) or fail_serve:
                 return subprocess.CompletedProcess(
                     command, 1, "", "discarded prefix" + "x" * 2100 +
                     "\nNo solution found when resolving dependencies: fixture conflict")
@@ -622,8 +622,8 @@ def fake_uv(root, *, classification="ready", classifications=None, seen=None,
             return subprocess.CompletedProcess(command, 0, "", "")
         if "-c" in command:
             # The staged slot's smoke check.  It succeeds only when the install
-            # asked for the [serve] extra -- which is what the real one proves.
-            served = "serve" in installed_extras
+            # asked for the [serve,mcp] extra -- which is what the real one proves.
+            served = {"serve", "mcp"} <= installed_extras
             if served:
                 return subprocess.CompletedProcess(command, 0, "", "")
             return subprocess.CompletedProcess(
@@ -751,7 +751,7 @@ def _staging_fixture(tmp_path):
 
 
 
-def test_staging_installs_the_serve_extra(tmp_path, monkeypatch):
+def test_staging_installs_serve_and_mcp_extras(tmp_path, monkeypatch):
     """Without it the staged slot cannot run `microclaw serve`.
 
     The desktop icon runs nothing else.  Block 58e's fifth demo gate staged,
@@ -766,7 +766,42 @@ def test_staging_installs_the_serve_extra(tmp_path, monkeypatch):
         uv_executable="uv.exe",
     )
     install = next(call for call in calls if call[1] == "pip")
-    assert install[-1].endswith("[serve]"), install
+    assert install[-1].endswith("[serve,mcp]"), install
+    assert "--compile-bytecode" in install
+    smoke = next(call for call in calls if "-c" in call)
+    assert "microclaw.mcp_server, mcp" in smoke[-1]
+
+
+@pytest.mark.parametrize("enumeration_error", [False, True])
+def test_staging_defers_before_running_uv_and_can_retry(tmp_path, monkeypatch, enumeration_error):
+    source = _staging_fixture(tmp_path)
+    run, calls = fake_uv(tmp_path)
+    monkeypatch.setattr(updates.subprocess, "run", run)
+
+    def check(target):
+        assert target == tmp_path.resolve() / "env-b"
+        if enumeration_error:
+            raise OSError("EnumProcesses failed")
+        return True
+
+    monkeypatch.setattr(updates, "_slot_in_use", check)
+    candidate = updates.Candidate("a" * 40, "x", "public-head")
+    state_path = tmp_path / updates.STATE_NAME
+    with pytest.raises(updates.StagingDeferred) as exc:
+        updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe")
+    assert calls == []
+    state = updates.load_state(state_path)
+    assert state["staging"] == {
+        "status": "deferred", "commit": candidate.sha, "reason": str(exc.value),
+    }
+    assert ("could not check" if enumeration_error else "Quit Claude Desktop") in str(exc.value)
+    assert "build_failed_commit" not in state
+    assert not (tmp_path / "env-b").exists()
+    assert not (tmp_path / updates.PENDING_SLOT_NAME).exists()
+
+    monkeypatch.setattr(updates, "_slot_in_use", lambda target: False)
+    updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe")
+    assert updates.load_state(state_path)["staging"]["status"] == "staged"
 
 
 def test_a_slot_that_cannot_import_serve_is_never_published_as_pending(tmp_path, monkeypatch):
@@ -1212,7 +1247,7 @@ def test_staging_carries_recorded_extras(extension_stage, tmp_path, monkeypatch)
     run, calls = fake_uv(tmp_path)
     monkeypatch.setattr(updates.subprocess, "run", run)
     updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe", now=10)
-    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve,ilastik]"]
+    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve,mcp,ilastik]"]
 
 
 def test_extras_failure_still_stages(extension_stage, tmp_path, monkeypatch):
@@ -1230,7 +1265,7 @@ def test_extras_failure_still_stages(extension_stage, tmp_path, monkeypatch):
     assert "discarded prefix" not in error
     assert len(error) < 2400
     assert [c[-1] for c in calls if c[1] == "pip"] == [
-        f"{source}[serve,ilastik]", f"{source}[serve]"]
+        f"{source}[serve,mcp,ilastik]", f"{source}[serve,mcp]"]
 
 
 def test_extras_failure_does_not_poison_commit(extension_stage, tmp_path, monkeypatch):
@@ -1241,7 +1276,7 @@ def test_extras_failure_does_not_poison_commit(extension_stage, tmp_path, monkey
     state = json.loads((tmp_path / updates.STATE_NAME).read_text(encoding="utf-8"))
     assert "build_failed_commit" not in state
     assert "build_error" not in state and "build_error_detail" not in state
-    assert any(c[-1] == f"{source}[serve,ilastik]" for c in calls), "extras failure was never exercised"
+    assert any(c[-1] == f"{source}[serve,mcp,ilastik]" for c in calls), "extras failure was never exercised"
     calls.clear()
     updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe", now=11)
     assert calls
@@ -1272,7 +1307,7 @@ def test_staging_survives_bad_extension_record(extension_stage, tmp_path, monkey
     run, calls = fake_uv(tmp_path)
     monkeypatch.setattr(updates.subprocess, "run", run)
     updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe", now=10)
-    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve]"]
+    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve,mcp]"]
     assert (tmp_path / updates.PENDING_SLOT_NAME).read_text(encoding="utf-8").strip() == "b"
 
 
@@ -1284,8 +1319,10 @@ def test_staging_filters_and_sorts_extras_and_keeps_smoke_bounded(extension_stag
     run, calls = fake_uv(tmp_path)
     monkeypatch.setattr(updates.subprocess, "run", run)
     updates.stage_inactive_slot(tmp_path, source, candidate, uv_executable="uv.exe", now=10)
-    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve,alpha,ilastik,zeta]"]
-    assert [c[-1] for c in calls if "-c" in c] == ["import microclaw, microclaw.webserve, uvicorn"]
+    assert [c[-1] for c in calls if c[1] == "pip"] == [f"{source}[serve,mcp,alpha,ilastik,zeta]"]
+    assert [c[-1] for c in calls if "-c" in c] == [
+        "import microclaw, microclaw.webserve, uvicorn, microclaw.mcp_server, mcp",
+    ]
 
 
 @pytest.mark.parametrize("failure", ["venv", "serve"])
@@ -1332,7 +1369,7 @@ def test_extras_failure_is_discarded_before_state_writes(extension_stage, tmp_pa
     run, _ = fake_uv(tmp_path, fail_extras=True)
     initial = (tmp_path / updates.STATE_NAME).read_bytes()
     def observe(command, **kwargs):
-        if command[-1] == f"{source}[serve]":
+        if command[-1] == f"{source}[serve,mcp]":
             assert (tmp_path / updates.STATE_NAME).read_bytes() == initial
             assert not ext._records().get("errors")
         return run(command, **kwargs)

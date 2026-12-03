@@ -5,11 +5,12 @@ import hashlib
 import json
 import os
 import queue
+import signal
 import sys
 import threading
 import uuid
-from contextlib import ExitStack
-from datetime import datetime
+from contextlib import ExitStack, suppress
+from datetime import datetime, timezone
 
 import anyio
 from mcp import types
@@ -150,6 +151,10 @@ def _recover_acquisition(directory):
                 if record.get("tool_call_id"):
                     same = latest and latest["tool_call_id"] == record["tool_call_id"]
                     latest = _carry(latest if same else None, record)
+                    if not same:
+                        restoration_targets = []
+                    if "restoration_targets" in record:
+                        restoration_targets = record["restoration_targets"]
         if latest:
             message = ("Recovered acquisition diagnostics from another process. "
                        "Check the dataset and microscope for the final outcome.")
@@ -161,7 +166,15 @@ def _recover_acquisition(directory):
                            "acquisition did. Micro-Manager may have kept acquiring after that, "
                            "so the dataset can hold more frames than this record shows, up to "
                            "all of them. Count the frames in the dataset before offering to "
-                           "re-run any part of it.")
+                           "re-run any part of it. Restoration after the run was not confirmed.")
+                if restoration_targets:
+                    targets = []
+                    for target in restoration_targets:
+                        name = target["device"]
+                        if "property" in target:
+                            name += "." + target["property"]
+                        targets.append(f"{name} (restore: {target['restore']})")
+                    message += " Run-scoped restoration targets: " + ", ".join(targets) + "."
             return {
                 "job_id": latest["tool_call_id"], "status": "recovered",
                 "progress": latest, "awaiting_confirmation": False, "message": message,
@@ -569,6 +582,42 @@ async def _serve(args, stdin, stdout):
         writer.close()
 
 
+def _log_stdio_event(event):
+    with suppress(OSError):
+        print(f"{datetime.now(timezone.utc).isoformat()} MCP {event}", file=sys.stderr, flush=True)
+
+
+async def _observe_stdio(args, stdin, stdout):
+    async def lines():
+        async for line in stdin:
+            yield line
+        _log_stdio_event("stdin EOF")
+
+    previous = {}
+
+    def on_signal(signum, frame):
+        handler = previous[signum]
+        try:
+            _log_stdio_event(f"received {signal.Signals(signum).name}")
+        finally:
+            if callable(handler):
+                handler(signum, frame)
+            elif handler == signal.SIG_DFL:
+                signal.signal(signum, handler)
+                signal.raise_signal(signum)
+
+    try:
+        # Install inside asyncio.run so SIGINT chains to its usual handler.
+        for name in ("SIGBREAK", "SIGINT", "SIGTERM"):
+            signum = getattr(signal, name, None)
+            if signum is not None:
+                previous[signum] = signal.signal(signum, on_signal)
+        await _serve(args, lines(), stdout)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def run_stdio(args):
     """Claim the process's stdio for MCP before starting the rig or any tools."""
     with ExitStack() as stack:
@@ -593,4 +642,4 @@ def run_stdio(args):
             rebind_std_handle_to_fd(0)
             rebind_std_handle_to_fd(1)
 
-        asyncio.run(_serve(args, anyio.wrap_file(stdin), anyio.wrap_file(stdout)))
+        asyncio.run(_observe_stdio(args, anyio.wrap_file(stdin), anyio.wrap_file(stdout)))
