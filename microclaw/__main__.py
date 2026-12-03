@@ -182,6 +182,8 @@ def run_session(args):
         if answer.strip().casefold() == "y":
             try:
                 updates.stage_cached_candidate(candidate, config_path=args.safety_config)
+            except updates.StagingDeferred as exc:
+                print(f"Update deferred: {exc}")
             except updates.UpdateError as exc:
                 print(f"Update could not be staged: {exc}")
             else:
@@ -519,6 +521,9 @@ def main():
     sc.add_argument("--remove", action="store_true", help="Delete a previously installed shortcut.")
 
     sub.add_parser("mcp", help="Serve MicroClaw tools over MCP stdio.")
+    register_mcp = sub.add_parser("register-mcp", help="Register the managed MCP launcher with Claude.")
+    register_mcp.add_argument("--remove", action="store_true", help="Remove the MicroClaw registration.")
+
 
     sv = sub.add_parser(
         "serve",
@@ -623,6 +628,11 @@ def main():
     if (args.setup_write_security_config and args.command == "serve"
             and args.host not in {"127.0.0.1", "localhost", "::1"}):
         parser.error("--setup-write-security-config is available only on a loopback bind")
+
+    if args.command == "register-mcp":
+        from microclaw.mcp_register import register
+
+        sys.exit(register(remove=args.remove))
 
     if args.command == "mcp":
         try:

@@ -514,10 +514,10 @@ def test_fixed_plan_survives_queued_engine_closed_key_round_trip(
     }
 
 
-@pytest.mark.parametrize("tool", ["timelapse", "zstack"])
-def test_plan_only_run_dispatches_three_writes_restores_and_logs(
-    tool, monkeypatch, tmp_path
-):
+@pytest.fixture(params=["timelapse", "zstack"])
+def completed_plan_only_run(request, monkeypatch, tmp_path):
+    from microclaw.conversation import AcquisitionDiagnosticWriter, AuditLog
+
     position = 500.0
     ctrl = MagicMock()
 
@@ -571,20 +571,32 @@ def test_plan_only_run_dispatches_three_writes_restores_and_logs(
             for index, target in enumerate((1000, 3500, 6000))
         ],
     )
-    result = (
-        tools.run_timelapse(n_frames=3, interval_s=1, **common)
-        if tool == "timelapse" else
-        tools.run_zstack(z_start_um=0, z_end_um=2, z_step_um=1, **common)
-    )
+    path = tmp_path / "sweep_acquisitions.jsonl"
+    writer = AcquisitionDiagnosticWriter(AuditLog(path))
+    try:
+        with tools._acquisition_diagnostic_context({
+            "diagnostic_writer": writer, "tool_call_id": "plan-only",
+        }):
+            result = (
+                tools.run_timelapse(n_frames=3, interval_s=1, **common)
+                if request.param == "timelapse" else
+                tools.run_zstack(z_start_um=0, z_end_um=2, z_step_um=1, **common)
+            )
+    finally:
+        writer.close()
+    return ctrl, result, DrivingAcquisition.instance, path
 
+
+def test_plan_only_run_dispatches_three_writes_restores_and_logs(completed_plan_only_run):
+    ctrl, result, acquisition, _ = completed_plan_only_run
     assert [item.args for item in ctrl.core.set_position.call_args_list] == [
         ("TITIRF", 1000.0), ("TITIRF", 3500.0),
         ("TITIRF", 6000.0), ("TITIRF", 500.0),
     ]
     assert result["named_stage_restoration"]["restored"] is True
     assert result["frames_acquired"] == 3
-    assert len(DrivingAcquisition.instance.retained) == 3
-    assert all(returned is not None for returned in DrivingAcquisition.instance.retained)
+    assert len(acquisition.retained) == 3
+    assert all(returned is not None for returned in acquisition.retained)
     log_path = Path(result["log_path"])
     assert log_path.name == "sweep_plan_log.jsonl"
     records = __import__("json").loads(log_path.read_text(encoding="utf-8"))
@@ -593,6 +605,30 @@ def test_plan_only_run_dispatches_three_writes_restores_and_logs(
     assert [record["achieved_um"] for record in accepted] == [1000.0, 3500.0, 6000.0]
     assert records[-1]["restoration"] is True
     assert not any(record.get("event") == "hook_failure" for record in records)
+
+
+def test_plan_only_restoration_target_is_recovered_from_written_record(completed_plan_only_run):
+    pytest.importorskip("mcp")
+    import json
+    from microclaw.mcp_server import _recover_acquisition
+
+    _, result, _, path = completed_plan_only_run
+    assert result["named_stage_restoration"]["restored"] is True
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    records = [json.loads(line) for line in lines]
+    index, submission = next(
+        (index, record) for index, record in enumerate(records)
+        if record["type"] == "acquisition_event_submission"
+    )
+    assert submission["restoration_targets"] == [{"device": "TITIRF", "restore": "entry"}]
+    assert records[-1]["type"] == "acquisition_teardown_completion"
+
+    # Simulate the server being killed after submission by keeping the actual
+    # run records only through that point.
+    path.write_text("".join(lines[:index + 1]), encoding="utf-8")
+    recovered = _recover_acquisition(path.parent)
+    assert recovered["job_id"] == "plan-only"
+    assert "TITIRF (restore: entry)" in recovered["message"]
 
 
 def test_schema_states_the_three_rules_the_rig_kept_rediscovering(): 

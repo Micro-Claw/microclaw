@@ -12113,3 +12113,43 @@ dev venv). Gate: round 1 B4 FAIL (gate defect), then 12/12 and G1–G9 with five
 product findings; round 2 12/12 and G3, G7, G8 pass. Card handshake bound
 raised from a 30 s guess to 60 s after a 16.0 s sample.
 
+
+## design/92 block 92c — install, registration, update, quit (PR #68)
+
+**A check command written for one directory gets run from another.** Step 1's
+`python -c "import microclaw"` was meant to prove the slot's interpreter and
+was run from the clone, where the clone's own `microclaw\` folder came first on
+the path. A correct install looked wrong. `-P` fixes it. Run a runbook line from
+the directory the runbook tells the operator to stand in.
+
+**NOT EXERCISED has two meanings, and a gate must not score them alike.** The
+summary failed the install phase over I3, which the runbook itself says is NOT
+EXERCISED on a machine without Claude Code. Treating every NOT EXERCISED as a
+pass would be worse: S1 or U1 without their subject is a gate that measured
+nothing. The fix names the three limbs whose absence is a machine fact (I3, I8,
+R2) and keeps every other one failing.
+
+**The coordinator's shell is not the operator's shell.** A rerun from a shell
+inside Claude Desktop found a third Desktop config. It did not exist: Windows
+redirects `%APPDATA%` inside the app's package, so one file was read twice. The
+operator's own runs found two, which is right. Scoring from a different process
+context is scoring a different machine.
+
+**Measure the event before writing its headline.** R169 said Desktop kills
+the server without closing its input. 92c's records show stdin EOF first, then
+the kill.
+
+**Bound an event by the nearest record that should exist, not by the last one
+that does.** The first reconciliation, written on the machine, put the kill
+"within 93 s" of EOF: the time from EOF to the dataset's last write. But the
+run writes a record for every frame at its 10 s cadence, and frame 3, due 3 s
+after EOF, has none. So the kill came within about 3 s, and "restore inside the
+window" stopped being a fix. A record that is missing is a measurement too.
+
+**An evidence log from the wrong process context looks like a pass.** The
+`install` log that says PASSED came from a shell inside Desktop's package: it
+counted one config file twice, and its I4 was not a first start. The
+operator's own run is the evidence. Name which file is which in the record.
+
+**Counts.** One trip, every phase passed after two gate fixes made on the
+machine (`41f16bb`, `a712ccf`). No product defect. R175 (installer API-key prompt) opened from review.

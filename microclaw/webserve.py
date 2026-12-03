@@ -841,6 +841,8 @@ def build_app(session, *, remote: bool = False, api_token: str | None = None,
                 automatic_restart = False
         refusal_commit = state.get("comparison_refused_commit")
         refusal = refusal_commit == (candidate or {}).get("sha")
+        staging = state.get("staging") or {}
+        deferred = staging.get("status") == "deferred" and staging.get("commit") == (candidate or {}).get("sha")
         return {
             "managed": True,
             "candidate": None if suppressed else candidate,
@@ -852,6 +854,7 @@ def build_app(session, *, remote: bool = False, api_token: str | None = None,
             # an answer to "did this check work".
             "check_error": state.get("last_error"),
             "staging": update_job["running"],
+            "staging_deferral_reason": staging.get("reason") if deferred else None,
             "pending_staged": pending is not None,
             "comparison_refused": refusal,
             "comparison_refusal_reason": state.get("comparison_refusal_reason") if refusal else None,
@@ -1069,8 +1072,8 @@ def build_app(session, *, remote: bool = False, api_token: str | None = None,
                 updates.stage_cached_candidate(
                     candidate, config_path=session.safety_config_path,
                 )
-            except updates.ComparisonRefused:
-                # stage_inactive_slot already recorded the refusal and its
+            except (updates.ComparisonRefused, updates.StagingDeferred):
+                # stage_inactive_slot already recorded the status and its
                 # reason; overwriting them with a generic build error would
                 # lose the sentence the banner shows.
                 pass

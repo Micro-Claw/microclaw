@@ -172,7 +172,9 @@ class AuditLog:
         self.enabled = enabled and self.path is not None
         self.secrets = tuple(s for s in secrets if s)
         self.records: list[dict] = []
-        self._lock = threading.Lock()
+        # MCP can append from a Python signal handler on the same thread
+        # that was already appending a stdio lifecycle record.
+        self._lock = threading.RLock()
 
     def add_secret(self, secret: str | None) -> None:
         if secret and secret not in self.secrets:

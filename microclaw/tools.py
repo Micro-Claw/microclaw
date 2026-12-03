@@ -4956,13 +4956,30 @@ def _acquire_with_hooks(
             hook.bind_artifact_directory(Path(dataset_path) / "artifacts")
         if callable(events):
             events = events(acq)
+        restoration_targets = []
+        has_hardware_context = False
+        for attribute in ("_named_stage_context", "_property_context"):
+            try:
+                context = getattr(hook, attribute, None)
+                if context is None:
+                    continue
+                has_hardware_context = True
+                restore = context.get("restore")
+                if restore is not None and restore != "leave":
+                    target = {"device": context["device"], "restore": restore}
+                    if attribute == "_property_context":
+                        target["property"] = context["property"]
+                    restoration_targets.append(target)
+            except Exception:
+                # An incomplete hook context must never prevent event dispatch.
+                logger.debug("Could not record restoration target for %s", attribute, exc_info=True)
         _emit_acquisition_diagnostic({
             "type": "acquisition_event_submission",
             "dataset_path": dataset_path,
             "frames_planned": plan.frames if plan is not None else None,
+            "restoration_targets": restoration_targets,
         }, lifecycle=True, publish=False)
-        if any(getattr(hook, context, None) is not None
-               for context in ("_named_stage_context", "_property_context")):
+        if has_hardware_context:
             _emit_acquisition_diagnostic({
                 "type": "acquisition_diagnostic",
                 "message": "GUI controls can lag during a run; they synchronise "

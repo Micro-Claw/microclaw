@@ -298,7 +298,10 @@ serve.
   teardown/pending-acquisition state already gives this admission check is
   92b's first question. Reuse it before adding anything.
 - **If the process dies, the job dies with it, but the acquisition may not.**
-  Quitting Desktop **kills** the server (92b gate, G8: no `microclaw mcp`
+  Quitting Desktop **closes the server's input, then kills it** before the job
+  ends (92c gate, Q2: `server_stdin_eof` 7 s after frame 2, no signal record,
+  no teardown, and no record for frame 3, which was due 3 s after EOF: the
+  kill came within about 3 s of EOF; 92b G8: no `microclaw mcp`
   process left), and AcqEngJ holds the submitted events and finishes them
   unsupervised: both rounds recorded 3 of 12 frames and saved 12 of 12. A
   restarted server reports the last job from the acquisition records, never as
@@ -430,6 +433,40 @@ working directory) and R168 (a first start slower than 120 s). Demo-machine gate
 - an update staged while MCP runs: the live slot is not rebuilt
 - after a restart, the new slot runs
 
+**Gate, demo machine, 2026-12-03: passed** (PR #68; pin `8d7c082`, gate at
+`a712ccf`). Every phase passed on one trip; the two failures were gate defects,
+fixed on the machine. Measured:
+- I4 first start after `install.bat` **2.2 s**, a second 2.1 s. This was an
+  upgrade that reused the environment, not a new venv, so R168's cold case is
+  still unmeasured. Desktop connected on its first launch (G1).
+- R167 closed: `microclaw-mcp.cmd` changes to `%LOCALAPPDATA%\microclaw` first,
+  and a relative `write_text_file` landed there, not in `system32` (I8).
+- Staging: with Desktop on the old slot, staging refused in 1 s with
+  `StagingDeferred`, left that slot's `microclaw.exe` unchanged and cached no
+  failure (U1). Free slots built in 14 s and 13 s from a warm uv cache (U2).
+- Each server is two processes, the `microclaw.exe` launcher and its
+  `python.exe`: S1 counted 4 (two servers) and, after a restart, 2.
+- Q2 (R169): Desktop's quit closed stdin first and killed the process **within
+  about 3 s**, with no signal recorded. Frame 2's record was at 13:54:08.2,
+  EOF at 13:54:15.5, and frame 3, due ~13:54:18.2 at the run's measured 10.05 s
+  cadence, has no record. At that cadence every frame writes one. The server
+  does not exit on EOF by itself: `_serve` waits for the active job (92b B10).
+  AcqEngJ saved 12 of 12, the last at 13:55:48. So restoring inside the window
+  after EOF is not a real option. The recovered-job report 92c added (it names
+  the record's run-scoped restoration targets) is the answer. On this run it
+  had none to name: no hook, `restoration_targets: []`.
+- `register-mcp --remove` emptied both Desktop config locations (R1).
+- Desktop asked no tool permission, so the runbook's "Always allow" never
+  appeared. Desktop keeps that per server name, and earlier gates had granted it.
+
+Gate defects: step 1's `python -c` from the clone imported the clone, not the
+slot (`41f16bb`, `-P`); the summary failed a phase on I3 NOT EXERCISED, which
+the runbook calls expected without Claude Code (`a712ccf`). The `install`
+phase's PASSED log is a rerun from a shell inside Desktop's package, where
+`%APPDATA%` is redirected and one config file is counted twice (3 locations,
+I4 3.1 s). The operator's own run is `block92c-install-first.log`: 2 locations,
+I4 2.2 s, and only I3 failing, from the scoring defect.
+
 ## Run ledger
 
 | Block | Branch | Start | PR | Status |
@@ -438,5 +475,5 @@ working directory) and R168 (a first start slower than 120 s). Demo-machine gate
 | 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | demo gate passed 2026-12-02 (round 3, `12e921e`); R167, R168 opened |
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
-| 92c | — | — | — | after 92b |
+| 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |

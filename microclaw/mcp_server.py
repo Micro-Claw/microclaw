@@ -5,11 +5,12 @@ import hashlib
 import json
 import os
 import queue
+import signal
 import sys
 import threading
 import uuid
-from contextlib import ExitStack
-from datetime import datetime
+from contextlib import ExitStack, contextmanager, suppress
+from datetime import datetime, timezone
 
 import anyio
 from mcp import types
@@ -150,6 +151,10 @@ def _recover_acquisition(directory):
                 if record.get("tool_call_id"):
                     same = latest and latest["tool_call_id"] == record["tool_call_id"]
                     latest = _carry(latest if same else None, record)
+                    if not same:
+                        restoration_targets = []
+                    if "restoration_targets" in record:
+                        restoration_targets = record["restoration_targets"]
         if latest:
             message = ("Recovered acquisition diagnostics from another process. "
                        "Check the dataset and microscope for the final outcome.")
@@ -161,7 +166,15 @@ def _recover_acquisition(directory):
                            "acquisition did. Micro-Manager may have kept acquiring after that, "
                            "so the dataset can hold more frames than this record shows, up to "
                            "all of them. Count the frames in the dataset before offering to "
-                           "re-run any part of it.")
+                           "re-run any part of it. Restoration after the run was not confirmed.")
+                if restoration_targets:
+                    targets = []
+                    for target in restoration_targets:
+                        name = target["device"]
+                        if "property" in target:
+                            name += "." + target["property"]
+                        targets.append(f"{name} (restore: {target['restore']})")
+                    message += " Run-scoped restoration targets: " + ", ".join(targets) + "."
             return {
                 "job_id": latest["tool_call_id"], "status": "recovered",
                 "progress": latest, "awaiting_confirmation": False, "message": message,
@@ -269,7 +282,7 @@ async def _serve(args, stdin, stdout):
     stem = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex
     audit = AuditLog(directory / f"{stem}_microclaw_confirmations.jsonl")
     recovered = _recover_acquisition(directory)
-    writer = AcquisitionDiagnosticWriter(AuditLog(directory / f"{stem}_microclaw_acquisitions.jsonl"))
+    acquisition_audit = AuditLog(directory / f"{stem}_microclaw_acquisitions.jsonl")
     finished = {}
 
     schemas = {
@@ -385,7 +398,6 @@ async def _serve(args, stdin, stdout):
 
     thread = threading.Thread(target=bridge_worker, name="microclaw-mcp-bridge")
     tools.CONFIRM_FN = confirm
-    thread.start()
 
     def onboarding(state):
         prompt = "\n\n".join(block["text"] for block in agent._system_blocks(host=True))
@@ -554,19 +566,67 @@ async def _serve(args, stdin, stdout):
         on_list_resources=list_resources, on_read_resource=read_resource,
     )
     server.middleware.append(observe_cancel)
+    with _observe_stdio(stdin, acquisition_audit) as observed_stdin:
+        writer = AcquisitionDiagnosticWriter(acquisition_audit)
+        thread.start()
+        try:
+            async with stdio_server(stdin=observed_stdin, stdout=stdout) as (read, write):
+                await server.run(read, write, server.create_initialization_options())
+        finally:
+            # Keep the worker and diagnostic writer alive after EOF. A host that
+            # terminates the process can still interrupt the underlying run.
+            work.put(None)
+            while active:
+                job = next(iter(active.values()))
+                job.changed.clear()
+                await job.changed.wait()
+            await asyncio.to_thread(thread.join)
+            writer.close()
+
+
+@contextmanager
+def _observe_stdio(stdin, audit):
+    previous = {}
+
+    def observe(kind, message=None, **fields):
+        at = datetime.now(timezone.utc).isoformat()
+        if message:
+            with suppress(Exception):
+                print(f"{at} MCP {message}", file=sys.stderr, flush=True)
+        # A default signal handler can exit the process immediately. Append
+        # and fsync through the same audit log before chaining.
+        with suppress(Exception):
+            audit.append({"type": kind, "at": at, "pid": os.getpid(), **fields})
+
+    async def lines():
+        async for line in stdin:
+            yield line
+        observe("server_stdin_eof", "stdin EOF")
+
+    def on_signal(signum, frame):
+        handler = previous[signum]
+        try:
+            name = signal.Signals(signum).name
+            observe("server_signal", f"received {name}", signal=name)
+        finally:
+            if callable(handler):
+                handler(signum, frame)
+            elif handler == signal.SIG_DFL:
+                signal.signal(signum, handler)
+                signal.raise_signal(signum)
+
     try:
-        async with stdio_server(stdin=stdin, stdout=stdout) as (read, write):
-            await server.run(read, write, server.create_initialization_options())
+        # Install inside asyncio.run so SIGINT chains to its usual handler.
+        for name in ("SIGBREAK", "SIGINT", "SIGTERM"):
+            signum = getattr(signal, name, None)
+            if signum is not None:
+                previous[signum] = signal.getsignal(signum)
+                signal.signal(signum, on_signal)
+        observe("server_start")
+        yield lines()
     finally:
-        # Keep the worker and diagnostic writer alive after EOF. A host that
-        # terminates the process can still interrupt the underlying run.
-        work.put(None)
-        while active:
-            job = next(iter(active.values()))
-            job.changed.clear()
-            await job.changed.wait()
-        await asyncio.to_thread(thread.join)
-        writer.close()
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def run_stdio(args):

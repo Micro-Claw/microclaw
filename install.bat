@@ -2,8 +2,8 @@
 rem =====================================================================
 rem  Microclaw installer (Windows) -- design/17 v4
 rem
-rem  Double-click this file. It needs no administrator rights and touches
-rem  nothing outside %LOCALAPPDATA%\microclaw.
+rem  Double-click this file. It needs no administrator rights and
+rem  registers the MCP launcher with Claude for this user.
 rem
 rem  It installs `uv` (which downloads its own Python), builds an isolated
 rem  environment, installs Microclaw into it, puts a shortcut on the
@@ -15,7 +15,7 @@ rem    2. the folder this script sits in.
 rem  Either way, run this script from inside the extracted repo folder.
 rem  MICROCLAW_SRC changes only where the PACKAGE is installed from; the
 rem  launcher does not come from there.  :write_managed copies
-rem  scripts\Microclaw.cmd, scripts\updater-launcher.ps1 and
+rem  scripts\Microclaw.cmd, scripts\microclaw-mcp.cmd, scripts\updater-launcher.ps1 and
 rem  scripts\launcher-protocol.txt out of %~dp0, so install.bat on its own
 rem  cannot install Microclaw -- public repository or not.
 rem =====================================================================
@@ -119,8 +119,8 @@ exit /b 0
 rem ---------------------------------------------------------------------
 :resolve_source
 if defined MICROCLAW_SRC (
-    echo   [1/7] Source: %MICROCLAW_SRC%
-    set "MC_SPEC=microclaw[serve] @ %MICROCLAW_SRC%"
+    echo   [1/8] Source: %MICROCLAW_SRC%
+    set "MC_SPEC=microclaw[serve,mcp] @ %MICROCLAW_SRC%"
     exit /b 0
 )
 rem %~dp0 is this script's folder, with a trailing backslash.
@@ -132,8 +132,8 @@ if not exist "%~dp0pyproject.toml" (
     echo   this script still needs its own scripts\ folder beside it.
     exit /b 1
 )
-echo   [1/7] Source: %~dp0
-set "MC_SPEC=.[serve]"
+echo   [1/8] Source: %~dp0
+set "MC_SPEC=.[serve,mcp]"
 exit /b 0
 
 
@@ -145,10 +145,10 @@ set "UV="
 for /f "delims=" %%I in ('where uv 2^>nul') do set "UV=%%I"
 if not defined UV if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin\uv.exe"
 if defined UV (
-    echo   [2/7] Found uv: %UV%
+    echo   [2/8] Found uv: %UV%
     exit /b 0
 )
-echo   [2/7] Installing uv...
+echo   [2/8] Installing uv...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
 if errorlevel 1 exit /b 1
 set "UV=%USERPROFILE%\.local\bin\uv.exe"
@@ -180,22 +180,22 @@ rem environment that cannot start is not one the user is still running from.
 if exist "%MC_PY%" (
     "%MC_PY%" -c "pass" >nul 2>&1
     if not errorlevel 1 (
-        echo   [4/7] Reusing the working environment at %MC_ENV%.
+        echo   [4/8] Reusing the working environment at %MC_ENV%.
         exit /b 0
     )
-    echo   [4/7] The environment at %MC_ENV% has a Python that cannot start.
+    echo   [4/8] The environment at %MC_ENV% has a Python that cannot start.
     echo         Rebuilding it. Your settings in %APPDATA%\microclaw are untouched.
     "%UV%" venv --clear --python 3.12 "%MC_ENV%"
     if errorlevel 1 exit /b 1
     exit /b 0
 )
 if exist "%MC_ENV%" (
-    echo   [4/7] Replacing a directory with no Python at %MC_ENV%...
+    echo   [4/8] Replacing a directory with no Python at %MC_ENV%...
     "%UV%" venv --clear --python 3.12 "%MC_ENV%"
     if errorlevel 1 exit /b 1
     exit /b 0
 )
-echo   [4/7] Creating an isolated Python environment...
+echo   [4/8] Creating an isolated Python environment...
 "%UV%" venv --python 3.12 "%MC_ENV%"
 if errorlevel 1 exit /b 1
 exit /b 0
@@ -203,7 +203,7 @@ exit /b 0
 
 rem ---------------------------------------------------------------------
 :migrate_layout
-echo   [3/7] Preparing the managed two-slot layout...
+echo   [3/8] Preparing the managed two-slot layout...
 if not exist "%MC_HOME%" mkdir "%MC_HOME%"
 if exist "%MC_HOME%\env" if not exist "%MC_HOME%\env-a" (
     echo   Migrating only %MC_HOME%\env to %MC_HOME%\env-a.
@@ -244,11 +244,11 @@ exit /b 0
 
 rem ---------------------------------------------------------------------
 :install_pkg
-echo   [5/7] Installing Microclaw and its dependencies. This takes a few minutes.
-rem pushd so a relative ".[serve]" resolves against the source folder, and so a
+echo   [5/8] Installing Microclaw and its dependencies. This takes a few minutes.
+rem pushd so a relative ".[serve,mcp]" resolves against the source folder, and so a
 rem path containing spaces never reaches the command line unquoted.
 if not defined MICROCLAW_SRC pushd "%~dp0"
-"%UV%" pip install --python "%MC_PY%" "%MC_SPEC%"
+"%UV%" pip install --compile-bytecode --python "%MC_PY%" "%MC_SPEC%"
 set "MC_RC=%ERRORLEVEL%"
 if not defined MICROCLAW_SRC popd
 if not "%MC_RC%"=="0" (
@@ -273,8 +273,10 @@ exit /b 0
 
 rem ---------------------------------------------------------------------
 :write_managed
-echo   [6/7] Writing the external launcher and managed state...
+echo   [6/8] Writing the external launcher and managed state...
 copy /Y "%~dp0scripts\Microclaw.cmd" "%MC_HOME%\Microclaw.cmd" >nul
+if errorlevel 1 exit /b 1
+copy /Y "%~dp0scripts\microclaw-mcp.cmd" "%MC_HOME%\microclaw-mcp.cmd" >nul
 if errorlevel 1 exit /b 1
 copy /Y "%~dp0scripts\updater-launcher.ps1" "%MC_HOME%\updater-launcher.ps1" >nul
 if errorlevel 1 exit /b 1
@@ -290,7 +292,7 @@ rem update.  Under a RemoteSigned machine policy the same file is refused
 rem outright and the ZIP route cannot launch at all.  A clone has no MOTW,
 rem which is why no gate before the repository went public ever saw this.
 rem Unblocking is what the warning itself tells the user to do; do it for them.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '%MC_HOME%\Microclaw.cmd','%MC_HOME%\updater-launcher.ps1','%MC_HOME%\launcher-protocol.txt' -ErrorAction SilentlyContinue" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '%MC_HOME%\Microclaw.cmd','%MC_HOME%\microclaw-mcp.cmd','%MC_HOME%\updater-launcher.ps1','%MC_HOME%\launcher-protocol.txt' -ErrorAction SilentlyContinue" >nul 2>&1
 rem Deliberately not checked: a machine with no Unblock-File still installs,
 rem and the user can answer [R] as they could before.
 set "MC_COMMIT=unknown"
@@ -307,9 +309,12 @@ exit /b 0
 
 rem ---------------------------------------------------------------------
 :finish
-echo   [7/7] Creating the desktop shortcut...
+echo   [7/8] Creating the desktop shortcut...
 "%MC_EXE%" install-shortcut
 if errorlevel 1 exit /b 1
+echo   [8/8] Registering Microclaw with Claude...
+"%MC_EXE%" register-mcp
+if errorlevel 1 echo   MCP registration encountered an error. You can retry with microclaw register-mcp.
 exit /b 0
 
 

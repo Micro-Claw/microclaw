@@ -441,14 +441,18 @@
   function updateBannerView(state) {
     const candidate = state && state.candidate;
     if (!candidate && !(state && state.pending_staged)) return { visible: false, text: "", buttons: [] };
+    if (state.staging) return {
+      visible: true, text: "Building the update…", buttons: ["progress"],
+      url: candidate && candidate.url,
+    };
+    if (state.staging_deferral_reason) return {
+      visible: true, text: state.staging_deferral_reason, buttons: ["update", "later"],
+      url: candidate && candidate.url,
+    };
     if (state.comparison_refused) return {
       visible: true,
       text: "This update needs the maintainer. " + (state.comparison_refusal_reason || ""),
       buttons: ["later"], url: candidate && candidate.url,
-    };
-    if (state.staging) return {
-      visible: true, text: "Building the update…", buttons: ["progress"],
-      url: candidate && candidate.url,
     };
     if (state.pending_staged) return {
       visible: true, text: "The update is ready to restart.",

@@ -176,7 +176,39 @@ def test_installs_the_serve_extra_that_pyproject_defines(bat):
     """`serve` is what pulls in fastapi/uvicorn; the shortcut launches `serve`."""
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "\nserve = [" in pyproject
-    assert "[serve]" in bat
+    assert "\nmcp = [" in pyproject
+    specs = re.findall(r'set "MC_SPEC=([^"]+)"', bat)
+    assert len(specs) == 2
+    assert all("[serve,mcp]" in spec for spec in specs)
+    assert 'pip install --compile-bytecode --python "%MC_PY%" "%MC_SPEC%"' in bat
+
+
+def test_installer_deploys_and_registers_mcp_after_shortcut(bat):
+    assert r'copy /Y "%~dp0scripts\microclaw-mcp.cmd" "%MC_HOME%\microclaw-mcp.cmd"' in bat
+    steps = re.findall(r"\[(\d+)/(\d+)\]", bat)
+    assert all(total == "8" for _, total in steps)
+    assert {number for number, _ in steps} == set("12345678")
+    finish = bat.split("\n:finish\n", 1)[1].split("\n:fail\n", 1)[0]
+    assert finish.index("install-shortcut") < finish.index("register-mcp")
+    registration = finish.split('"%MC_EXE%" register-mcp', 1)[1]
+    assert "if errorlevel 1 echo" in registration
+    assert "goto :fail" not in registration
+    assert "exit /b 0" in registration
+
+
+def test_mcp_launcher_uses_the_active_slot_in_foreground():
+    raw = (ROOT / "scripts" / "microclaw-mcp.cmd").read_bytes()
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    script = raw.decode("ascii")
+    assert script.startswith("@echo off\r\n")
+    assert 'cd /d "%~dp0"' in script
+    assert "active-slot.txt" in script
+    assert "pending-slot" not in script
+    assert not re.search(r"\bstart\b", script, re.IGNORECASE)
+    assert "MICROCLAW_FROM_SHORTCUT" not in script
+    assert '"env-%MC_SLOT%\\Scripts\\microclaw.exe" mcp\r\nexit /b %ERRORLEVEL%' in script
+    assert all(line.endswith("1>&2") for line in script.splitlines() if line.startswith("echo "))
+
 
 
 def test_runs_the_shortcut_subcommand_that_exists(bat):
