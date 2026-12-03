@@ -127,6 +127,7 @@ Rows added since the triage:
 | `R167`–`R168` | `design/92` block 92a's demo gate, scored from artifacts 2026-12-02 |
 | `R169`–`R174` | `design/92` block 92b's demo gate, two rounds, scored from artifacts 2026-12-03 |
 | `R175` | `design/92` block 92c's review, 2026-12-03 |
+| `R176` | `design/92` 92f's plan, operator, 2026-12-03 |
 
 
 ## The work queue
@@ -250,6 +251,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
 | `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
+| `R176` | [Neither route can change the security bounds after the microscope changes](#r176) | LOW | MEDIUM |  |
 
 **Demo machine**
 
@@ -3625,3 +3627,13 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
+
+### R176 — Neither route can change the security bounds after the microscope changes
+
+- **What happened** — raised by the operator while planning `design/92` 92f, 2026-12-03. Setup writes `safety_config.yaml` once and refuses to overwrite it, in serve (design/48) and, after 92f, under MCP. A rig whose stages change has no way to update its bounds except moving the file aside by hand and running setup again.
+- **Why it matters** — rare, but when it happens the person must know an undocumented step, and a stale file keeps bounds for hardware that is gone.
+- **What a fix would look like** — an operator decision first on how authority works for a replacement. One shape: setup opens with the current file as its draft, and the write replaces it only after a card or browser confirmation that shows the old and new bounds side by side, keeping the old file as a backup.
+- **Where** — LOCAL.
+- **Importance** — LOW: rare.
+- **Effort** — MEDIUM
+- **Provenance** — `design/92` 92f plan, operator, 2026-12-03.
