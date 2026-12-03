@@ -223,9 +223,10 @@ buttons, and the rebuilds at 11:35:46 and 11:36:45 both showed `declined`.
    with nothing there to click. Card D's handshake never arrived, and the server
    can see that. So a confirmation whose card has not reported
    `tool_result_received` within a bound is **declined with a reason**, as for a
-   host without MCP Apps. A job never waits on a card nobody can see. The bound
-   is not measured: the handshake arrived 0.4–1 s after `card_issued` every time
-   it arrived at all.
+   host without MCP Apps. A job never waits on a card nobody can see. **Measured in
+   92b's gate:** issue to visible took 2.35, 3.04, 6.21, 7.58, 7.95 and 16.0 s in
+   Chat (n=6). The clock starts at issue, so it includes the model's delay before
+   it calls `microclaw_wait`. The bound is 60 s (it was a 30 s guess).
 4. **In the Code tab the nonce is not secret**, so guarantee 2 fails on that
    host. **Operator decision, 2026-12-02: confirmations are declined in the
    Code tab**, with a reason that names it and points to Chat, as for a host
@@ -243,6 +244,13 @@ buttons, and the rebuilds at 11:35:46 and 11:36:45 both showed `declined`.
    Chat's model never arrived as `claude-ai` in either round. 92b's gate
    repeats both tabs, and the rule names the client string in one place so a
    Desktop update that changes it fails loudly, not silently.
+5. **The card exists only as `microclaw_wait`'s result.** A model told "do not
+   wait" never called it, so the card never showed and the model told the person
+   to look for it (92b round 1, G3). The awaiting message, the decline reason and
+   the host prompt now say so; in round 2 the same request rendered the card.
+6. **A click does not start a model turn.** After Approve or Decline the chat
+   shows nothing new until the person's next message, or until a pending
+   `microclaw_wait` returns.
 
 ### D4 — jobs, Stop, and what runs during a job
 
@@ -289,10 +297,14 @@ serve.
   `microclaw_start` uses cached state while busy. Whether the existing
   teardown/pending-acquisition state already gives this admission check is
   92b's first question. Reuse it before adding anything.
-- **If the process dies, the job dies with it.** The probe saw a server exit
-  next to a cancellation. A restarted server reports the last job it can
-  reconstruct from the existing pending-acquisition record and the hardware
-  state, and never claims a run is still going.
+- **If the process dies, the job dies with it, but the acquisition may not.**
+  Quitting Desktop **kills** the server (92b gate, G8: no `microclaw mcp`
+  process left), and AcqEngJ holds the submitted events and finishes them
+  unsupervised: both rounds recorded 3 of 12 frames and saved 12 of 12. A
+  restarted server reports the last job from the acquisition records, never as
+  running. When the last record is not a teardown, it says Micro-Manager may have
+  saved more, up to all of it, and asks for a count before any re-run. Nothing
+  after the `with` block (restoration, the final record) runs on a kill (R169).
 - **Two clients** (Desktop and the Claude Code CLI, or MCP and `serve`) behave
   the same as two `serve` launches today. There is no instrument lock, by the
   `CLAUDE.md` rule. The gate states what it measured.
@@ -385,6 +397,25 @@ Demo-machine gate:
   and on a timelapse (it reports that it did not)
 - disconnect and restart
 
+**Gate, demo machine, 2026-12-02/03: passed in round 2** (PR #67; pin
+`1f27f8c`). Automated limbs 12 of 12 in both rounds' final runs. Round 1's first
+run failed B4 on a gate defect: it read `frames_acquired`, which `run_timelapse`
+never returns, and B6 passed on the same `None` without its check running
+(fixed in `ddd5d9d`: B4–B7 count frames on disk). Measured:
+- Stop: Studio MDA ended 0.2–0.9 s after `microclaw_stop` or a host cancel
+  (round 1), and the reported count equalled the dataset's (298, 388, 305, 286; G7b 455).
+  `run_timelapse` did not stop and said so (R65/R01).
+- A 30-frame, 10 s timelapse ran 4 min 51 s across chained `microclaw_wait`s;
+  30 of 30 saved.
+- The model never approved its own card. The Code tab declined with its reason.
+- Round 1 product findings, fixed in `1f27f8c`: the card was never shown when
+  the model was told not to wait (D3 item 5); a recovered job reported 3 of 12
+  frames as "stopped partway" and offered to re-run 9 while 12 were saved (D4);
+  finish and teardown records dropped the frame count, so the model could not
+  say how many were saved; an unhonoured Stop gave no reason.
+
+Found and not fixed: R169–R174.
+
 **92d — export over MCP.** D5's call record, and `export_session_script`
 reads it instead of refusing. Demo-machine gate: a snap and a short timelapse
 over MCP, then an exported script that runs standalone, with the same checks
@@ -406,6 +437,6 @@ working directory) and R168 (a first start slower than 120 s). Demo-machine gate
 | probe | `design92/mcp-probe` | `493d9ce` | — | measured 2026-12-02; plan reviewed by Codex 2026-12-02 |
 | 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | demo gate passed 2026-12-02 (round 3, `12e921e`); R167, R168 opened |
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
-| 92b | — | — | — | next |
+| 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | — | — | — | after 92b |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |

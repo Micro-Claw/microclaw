@@ -611,9 +611,12 @@ def test_schema_states_the_three_rules_the_rig_kept_rediscovering():
     props = timelapse["input_schema"]["properties"]
     assert "int(k * interval_s * 1000.0)" in props["interval_s"]["description"]
     assert "hook_action_plan" in props["interval_s"]["description"]
-    assert "Stop button" in props["interval_s"]["description"]
-    assert "engine abort" in props["interval_s"]["description"]
-    assert "Stop button" in props["n_frames"]["description"]
+    assert (
+        "At zero interval, a Stop request and engine abort may not stop a burst promptly."
+        in props["interval_s"]["description"]
+    )
+    assert "interval_s=0" in props["n_frames"]["description"]
+    assert "Stop request and engine abort may not stop it promptly." in props["n_frames"]["description"]
     plan = props["hook_action_plan"]["description"]
     assert "interval_s" in plan and "no hook_strategy" in plan
     for tool_name in ("run_timelapse", "run_zstack"):

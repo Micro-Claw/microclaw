@@ -778,7 +778,7 @@ def test_mda_stop_guidance_and_cancel_banner_are_explicit():
     from microclaw.agent import CANCEL_REASON
     from microclaw.tools_schema import TOOLS
     description = next(tool['description'] for tool in TOOLS if tool['name'] == 'run_mda')
-    assert 'Stop in the web UI, or Ctrl-C in the terminal, aborts the MDA mid-run' in description
+    assert 'Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort' in description
     assert 'keeps supervising until the dataset is finished' in description
     assert 'MDA was aborted' in CANCEL_REASON
     assert 'any other running step finished first' in CANCEL_REASON

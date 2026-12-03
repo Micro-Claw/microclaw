@@ -862,12 +862,16 @@ def _system_blocks(*, setup_mode: bool = False, host: bool = False) -> list[dict
         prompt = prompt.replace(
             _KNOWLEDGE_SAVE_GUIDANCE,
             "- When you learn a non-obvious fact worth keeping, offer to save it "
-            "and direct the user to `microclaw serve` to confirm the write.\n",
+            "and ask the person to approve it in the confirmation card in Chat.\n",
         ).replace(
             _CODE_CONFIRMATION_GUIDANCE,
-            " This host cannot show MicroClaw's built-in confirmations, so every "
-            "such request is declined. Use `microclaw serve` for any step requiring "
-            "one. Lint-clean hook saves still require explicit user consent in chat.\n",
+            " If a tool returns a job, call microclaw_wait until the job finishes, "
+            "unless the person asked you not to wait; then reply and let them ask for "
+            "the outcome later. When a confirmation is pending, always call "
+            "microclaw_wait at once: the card appears only as its result. "
+            "Only the person can answer a confirmation card in Chat. Use "
+            "`microclaw serve` if this host cannot show the card. Lint-clean hook "
+            "saves still require explicit user consent in chat.\n",
         )
     blocks: list[dict[str, Any]] = [
         {

@@ -53,7 +53,8 @@ from starlette.concurrency import run_in_threadpool
 from microclaw import config, credentials, shortcut, tools, updates, extensions, skill_store, agent
 from microclaw.authorization import RigAuthorizationError
 from microclaw.conversation import (
-    AcquisitionDiagnosticWriter, AuditLog, prune_transcripts,
+    AcquisitionDiagnosticWriter, AuditLog, CONFIRM_POLL_S, CONFIRM_TIMEOUT_S,
+    confirmation_record, prune_transcripts,
 )
 from microclaw.agent import (
     DEFAULT_MODEL,
@@ -123,8 +124,6 @@ _TURN_DONE = object()
 # A confirmation nobody answers must never become a yes. Module attributes,
 # read at call time, so tests can exercise the deadline with an injected clock
 # and a short poll rather than a sleep.
-CONFIRM_TIMEOUT_S = 300.0
-CONFIRM_POLL_S = 0.5
 KEEPALIVE_S = 10.0
 _monotonic = time.monotonic
 
@@ -427,20 +426,11 @@ class Session:
         grant_id: str | None = None, grant_identity: str | None = None,
     ) -> bool:
         """Append one human, automatic, or revocation confirmation event."""
-        record = {
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "identity": identity,
-            "confirmation_id": confirmation_id,
-            "kind": kind,
-            "decision": decision,
-            "summary": summary,
-        }
-        if subject is not None:
-            record["subject"] = subject
-        if grant_id is not None:
-            record["grant_id"] = grant_id
-        if grant_identity is not None:
-            record["grant_identity"] = grant_identity
+        record = confirmation_record(
+            summary=summary, kind=kind, subject=subject, decision=decision,
+            confirmation_id=confirmation_id, identity=identity, grant_id=grant_id,
+            grant_identity=grant_identity,
+        )
         # Redact once, then use that one copy everywhere. AuditLog.append
         # returns a redacted copy and leaves its argument untouched.
         confirmation_audit = getattr(self, "confirmation_audit", None)
