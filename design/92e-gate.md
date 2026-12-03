@@ -20,9 +20,9 @@ reports an error.
     if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
     git checkout design92/92e-fresh-install
     if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
-    git merge-base --is-ancestor '<PIN>' HEAD
+    git merge-base --is-ancestor c04cbbd HEAD
     if ($LASTEXITCODE -ne 0) { throw 'STOP - wrong tree' }
-    uv venv .venv-92e --python 3.12
+    uv venv --clear .venv-92e --python 3.12
     if ($LASTEXITCODE -ne 0) { throw 'Gate venv creation failed' }
     & .\.venv-92e\Scripts\python.exe design\92e-gate.py run --out block92e-evidence
     if ($LASTEXITCODE -ne 0) { throw 'Run failed. Keep the evidence and use step 3.' }
