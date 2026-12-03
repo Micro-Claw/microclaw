@@ -467,6 +467,83 @@ phase's PASSED log is a rerun from a shell inside Desktop's package, where
 I4 3.1 s). The operator's own run is `block92c-install-first.log`: 2 locations,
 I4 2.2 s, and only I3 failing, from the scoring defect.
 
+**92e — fresh install.** Owns R168 and R175.
+
+- **R168: a cold first start has not been measured yet.** 92c's 2.2 s came from an
+  upgrade that reused the venv. 92e installs into an empty
+  `%LOCALAPPDATA%\microclaw` and times the first start the way Desktop launches it
+  (`cmd.exe /d /c <launcher>` from `C:\WINDOWS\system32`). The server answers
+  `initialize` before its startup thread finishes, and `tools/list` waits for that
+  thread (`mcp_server.py` `list_tools`). So I4 (spawn to `initialize`) is import
+  time, and a new I4b (`initialize` to `tools/list`) is config plus rig
+  connection. The gate needs no product change to split them. uv's cache stays
+  warm, so the record says **new venv, warm cache**. The gate does not clear the
+  user's uv cache.
+- **R175: the installer's text, for now.** On a machine with no safety config,
+  neither route works until serve's browser setup has run, and that setup needs an
+  API key or a local model: `microclaw mcp` publishes only `microclaw_start`, which
+  says to run `microclaw serve` (`_startup`). So 92e keeps setup starting by
+  itself and fixes what the installer says: setup runs once in the browser and
+  needs a key or a local model, and after it Claude Desktop runs on the person's
+  Claude subscription with no key. 92f removes the key.
+- **Gate state.** The gate moves aside `%LOCALAPPDATA%\microclaw`, and, for the
+  install only, `%APPDATA%\microclaw\safety_config.yaml` (renamed, never deleted;
+  design/48), so the installer reaches its bridge and setup text. The config goes
+  back before I4, so the timed start runs against the real config. At the end
+  the gate restores the old home, the Desktop configs (from what it saved itself,
+  not from `register-mcp`'s `.bak`), the desktop shortcut and `update-state.json`.
+  It then checks that nothing points into its evidence folder.
+
+**92f — setup through Claude Desktop.** Today a fresh machine needs an API key
+once, for setup, even if the person only uses Desktop. 92f lets
+`microclaw mcp` run serve's setup itself. **It adds no second setup:** it
+reuses `setup_tools.py` (`SETUP_TOOL_REGISTRY`, `SetupDraft`,
+`SetupWriteCapability`, `write_security_config`) and the card from D3.
+
+- **Startup.** When `classify_safety_config` says the config is `missing` or
+  `blocked`, `_startup` connects the way `SetupSession` does (no guard, then
+  `enumerate_rig`) and publishes `microclaw_start` plus the setup tools, not just
+  `microclaw_start`. `microclaw_start` returns
+  `_system_blocks(setup_mode=True, host=True)` and `SETUP_FIRST_MESSAGE`. A
+  failed connection keeps today's diagnostic.
+- **The write.** `write_security_config` already asks `CONFIRM_FN` with the
+  exact YAML and destination, refuses to overwrite, and can be used once. Under
+  MCP that confirmation becomes a card, so the person approves the YAML in Chat.
+  The model cannot approve it (D3), and the Code tab declines it, with a reason
+  pointing to Chat. Two Desktop processes can each hold a draft, so the final
+  publish must be an **exclusive create**. Today there is an `exists()` check,
+  then `os.replace`, which overwrites.
+- **Write authority: needs your decision.** design/48 gives write authority only
+  to a launch with `--setup-write-security-config`, so the desktop shortcut
+  (plain `serve`) can never write. Desktop always launches the server with the
+  same fixed command, so a flag cannot do that job here. Proposal: under MCP, a
+  `missing` config enables the single write, and a `blocked` one stays read-only,
+  as in serve. What stops a write nobody asked for is the card, which only a
+  person can answer.
+- **Restart.** Tools are not unlocked in place (design/48). After the write,
+  the person restarts Desktop. The gate measures whether Desktop starts a server
+  again by itself after it exits, which would make a reconnect enough. That is
+  an observation, not something the design relies on.
+- **The rig interview after setup.** Under MCP, `_system_blocks(host=True)`
+  tells the model to "direct the user to `microclaw serve`" for every rig save
+  (`agent.py:909`). That text was written before 92b's cards. `save_knowledge`
+  now confirms with a card in Chat, so the host text should use the normal save
+  guidance. Replay the interview opening on a recorded payload before and after
+  the change.
+- **Installer (R175's real fix).** Once 92f works, the installer does not start
+  browser setup by itself. It says: restart Claude Desktop and ask it to set up
+  MicroClaw, or, for the browser app, run the one-time setup command (needs an
+  API key or a local model). It adds no prompt.
+- **Tests** drive the real stdio server with the `mcp` SDK client against a
+  missing config: the setup tools are listed and hardware tools are not; an
+  approved card writes the file once; a declined card writes nothing; the Code
+  tab declines; a `blocked` config is read-only; a second process's write after
+  the first is refused.
+- **Demo-machine gate** (design/48's acceptance, through Desktop): rename the
+  safety config aside, set up in Chat to a written config, restart Desktop, then
+  a full tool list, an out-of-bounds move refused, and a large acquisition asks
+  once. Put the original config back at the end.
+
 ## Run ledger
 
 | Block | Branch | Start | PR | Status |
@@ -477,3 +554,5 @@ I4 2.2 s, and only I3 failing, from the scoring defect.
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |
+| 92e | `design92/92e-fresh-install` | `544bc8f` | — | started 2026-12-03; R168 (cold first start) and R175 (installer text, interim) |
+| 92f | — | — | — | planned 2026-12-03 (setup through Desktop; write authority awaits an operator decision) |

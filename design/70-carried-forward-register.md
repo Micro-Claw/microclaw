@@ -3542,7 +3542,7 @@ the model" as the actual blast radius.
 - **Why it matters** — Desktop has its own connection timeout. If a fresh install's first start exceeds it, the connector shows as failed on the user's first try.
 - **What a fix would look like** — measure Desktop's timeout and a fresh install's first start, split into import and connect time. If the start is too slow, 92c's installer warms the environment (for example, compiles bytecode) before it registers the server.
 - **Where** — DEMO.
-- **Block** — NONE. 92c did not settle it.
+- **Block** — `design/92` 92e (cold-install gate). 92c did not settle it.
 - **Importance** — MEDIUM: n=1.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
@@ -3621,6 +3621,7 @@ the model" as the actual blast radius.
 - **Why it matters** — a user who only wants Desktop is told they need a paid API key and is put into a setup they do not need.
 - **What a fix would look like** — say both routes: Claude Desktop is ready after a restart, and the browser app needs a key. Make the browser setup something the user chooses.
 - **Where** — LOCAL; a demo-machine fresh install shows it.
+- **Block** — `design/92` 92e fixes the text; 92f removes the key (setup through Desktop). Found 2026-12-03: Desktop is not ready without setup either. With no safety config, `microclaw mcp` publishes only `microclaw_start`, which sends the person to `microclaw serve`.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
