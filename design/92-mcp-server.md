@@ -438,5 +438,5 @@ working directory) and R168 (a first start slower than 120 s). Demo-machine gate
 | 92a | `design92/92a-launch` | `195d8dc` (branched from `design92/mcp-probe`; the plan is not on `main` yet) | #66 | demo gate passed 2026-12-02 (round 3, `12e921e`); R167, R168 opened |
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
-| 92c | `design92/92c-install` | `a66bd24` | — | implementation delegated 2026-12-03; install.bat registers automatically (operator, 2026-12-03) |
+| 92c | `design92/92c-install` | `a66bd24` | #68 | implementation reviewed (2 rounds), pin `4a562b3`; demo gate pending; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |
