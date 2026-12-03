@@ -121,6 +121,18 @@ def _mcp_tool(name, description, fields=None, meta=None):
     })
 
 
+CARRIED_PROGRESS = ("frames_accounted", "frames_planned", "dataset_path")
+STOP_NOTE = ("The run did not stop: this tool does not check Stop while it acquires, "
+             "or it had already finished.")
+
+
+def _carry(previous, record):
+    # Finish and teardown records omit the count and path the last progress
+    # record carried (92b gate, G5/G7); keep them so the model is told what was saved.
+    previous = previous or {}
+    return {**{key: previous[key] for key in CARRIED_PROGRESS if key in previous}, **record}
+
+
 def _recover_acquisition(directory):
     # The controller's unterminated-acquisition flag is process-local.
     # Recovery uses the existing durable acquisition lifecycle records.
@@ -133,13 +145,23 @@ def _recover_acquisition(directory):
                 except json.JSONDecodeError:
                     continue
                 if record.get("tool_call_id"):
-                    latest = record
+                    same = latest and latest["tool_call_id"] == record["tool_call_id"]
+                    latest = _carry(latest if same else None, record)
         if latest:
+            message = ("Recovered acquisition diagnostics from another process. "
+                       "Check the dataset and microscope for the final outcome.")
+            if latest.get("type") != "acquisition_teardown_completion":
+                # The server ended before the run did. Micro-Manager holds the
+                # submitted events and can finish them unsupervised, so the last
+                # record undercounts what was saved (92b gate, G8: 3 recorded, 12 saved).
+                message = ("The MicroClaw server that ran this acquisition ended before the "
+                           "acquisition did. Micro-Manager may have kept acquiring after that, "
+                           "so the dataset can hold more frames than this record shows, up to "
+                           "all of them. Count the frames in the dataset before offering to "
+                           "re-run any part of it.")
             return {
                 "job_id": latest["tool_call_id"], "status": "recovered",
-                "progress": latest, "awaiting_confirmation": False,
-                "message": "Recovered acquisition diagnostics from another process. "
-                           "Check the dataset and microscope for the final outcome.",
+                "progress": latest, "awaiting_confirmation": False, "message": message,
             }
     return None
 
@@ -175,6 +197,8 @@ class _Job:
         if self.cancel.is_set():
             body["stop_requested"] = True
             body["stop_honoured"] = self.honoured_stop() if self.done else None
+            if body["stop_honoured"] is False:
+                body["stop_note"] = STOP_NOTE
         return body
 
     def honoured_stop(self):
@@ -201,6 +225,11 @@ class _Job:
             extras["confirmation"] = self.decline_reason
         if self.cancel.is_set():
             extras["stop_honoured"] = self.honoured_stop()
+            if not extras["stop_honoured"]:
+                extras["stop_note"] = STOP_NOTE
+        frames = (self.progress or {}).get("frames_accounted")
+        if isinstance(frames, int):
+            extras["frames_accounted"] = frames
         if self.disclosures:
             extras["disclosures"] = self.disclosures
         if extras:
@@ -210,6 +239,8 @@ class _Job:
                 except json.JSONDecodeError:
                     payload = None
                 if isinstance(payload, dict):
+                    if "frames_accounted" in payload:
+                        extras.pop("frames_accounted", None)   # the tool's own count wins
                     return _result(payload | extras)
                 result = [{"type": "text", "text": result}]
             result = [*result, {"type": "text", "text": json.dumps(extras, default=str)}]
@@ -315,7 +346,7 @@ async def _serve(args, stdin, stdout):
         job.changed.set()
 
     def update(job, event):
-        job.progress = event
+        job.progress = _carry(job.progress, event)
         job.progress_count += 1
         if event.get("type") == "acquisition_disclosure":
             job.disclosures.append(event)
@@ -388,7 +419,8 @@ async def _serve(args, stdin, stdout):
                                 body.update(
                                     status="awaiting_confirmation",
                                     awaiting_confirmation=True,
-                                    message="Call microclaw_wait. The person answers in the card in Chat.",
+                                    message="Call microclaw_wait now. The confirmation card appears in Chat only as "
+                                            "that call's result; until then the person has nothing to answer.",
                                 )
                                 content = None
                                 if show_card:

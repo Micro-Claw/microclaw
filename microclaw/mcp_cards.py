@@ -17,7 +17,8 @@ CARD_MIME = "text/html;profile=mcp-app"
 CARD_TOOL_META = {"ui": {"resourceUri": CARD_URI}, "ui/resourceUri": CARD_URI}
 APP_ONLY_META = {"ui": {"visibility": ["app"]}}
 APP_TOOLS = frozenset({"microclaw_card_status", "microclaw_card_event", "microclaw_answer"})
-NO_CARD = "declined: The confirmation card did not appear. Use Chat or `microclaw serve`."
+NO_CARD = ("declined: The confirmation card did not appear, so nothing was done. The card "
+           "appears only as microclaw_wait's result; call it as soon as a confirmation is pending.")
 CODE_TAB = "declined: Confirmation is unavailable in the Code tab. Open MicroClaw in Chat to answer the card."
 
 

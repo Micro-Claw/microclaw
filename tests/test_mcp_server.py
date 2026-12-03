@@ -133,6 +133,10 @@ def slow_mda(ctrl, guard):
         time.sleep(0.01)
     (directory / "worker-ended").touch()
     outcome = "cancelled" if cancel.is_set() and case == "cancel" else "completed"
+    # Like run_mda's real finish record: an outcome and no frame count.
+    tools._emit_acquisition_diagnostic(
+        {"type": "acquisition_finished", "outcome": outcome}, lifecycle=True, acknowledge=True,
+    )
     return {"outcome": outcome}
 
 
@@ -441,7 +445,8 @@ def test_running_job_wait_admission_progress_and_restart(tmp_path):
                     await anyio.sleep(0.04)
                     assert not waiter.done()
                     (tmp_path / "release-worker").touch()
-                    assert _payload(await waiter) == {"outcome": "completed"}
+                    # The tool reports no count; the job adds its last progress count.
+                    assert _payload(await waiter) == {"outcome": "completed", "frames_accounted": 1}
                 stopped = _payload(await client.call_tool("microclaw_stop", job))
                 assert stopped["status"] == "finished"
                 assert stopped.get("stop_honoured") is not True
@@ -455,9 +460,47 @@ def test_running_job_wait_admission_progress_and_restart(tmp_path):
                 assert state["last_finished"]["job_id"] == job["job_id"]
                 assert state["last_finished"]["status"] == "recovered"
                 assert state["last_finished"]["progress"]["dataset_path"] == "test-acquisition"
+                # The last record is not a teardown: the server ended before the
+                # run did, so Micro-Manager may have saved more than recorded.
+                assert "ended before the acquisition did" in state["last_finished"]["message"]
 
     asyncio.run(run())
     assert not list(tmp_path.rglob("*_history.jsonl"))
+
+
+def test_recovery_after_teardown_keeps_the_plain_message(tmp_path):
+    from microclaw.mcp_server import _recover_acquisition
+
+    records = [
+        {"type": "acquisition_progress", "tool_call_id": "j", "frames_accounted": 12,
+         "dataset_path": "d"},
+        {"type": "acquisition_teardown_completion", "tool_call_id": "j"},
+    ]
+    (tmp_path / "x_microclaw_acquisitions.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    recovered = _recover_acquisition(tmp_path)
+    assert recovered["status"] == "recovered"
+    assert "ended before" not in recovered["message"]
+
+
+def test_progress_keeps_count_through_records_that_omit_it(tmp_path):
+    # A cancelled MDA's finish and teardown records carry no count (92b gate,
+    # G5); the job must still report the last one the progress carried.
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "cancel") as client:
+                await client.initialize()
+                running = _payload(await client.call_tool("run_mda"))
+                job = {"job_id": running["job_id"]}
+                stop = asyncio.create_task(client.call_tool("microclaw_stop", job))
+                await _marker(tmp_path, "cancel-seen")
+                (tmp_path / "release-worker").touch()
+                stopped = _payload(await stop)
+                assert stopped["stop_honoured"] is True
+                assert stopped["progress"]["frames_accounted"] == 1
+                assert stopped["progress"]["type"] == "acquisition_finished"
+
+    asyncio.run(run())
 
 
 def test_stop_reports_when_worker_finishes_without_honouring_it(tmp_path):
@@ -474,6 +517,7 @@ def test_stop_reports_when_worker_finishes_without_honouring_it(tmp_path):
                 assert stopped["status"] == "finished"
                 assert stopped["stop_requested"] is True
                 assert stopped["stop_honoured"] is False
+                assert "did not stop" in stopped["stop_note"]
                 assert (tmp_path / "worker-ended").exists()
 
     asyncio.run(run())
@@ -509,7 +553,7 @@ def test_transport_eof_does_not_stop_job(tmp_path, monkeypatch):
                 except MCPError as exc:
                     assert "Connection closed" in str(exc)
                 else:
-                    assert _payload(result) == {"outcome": "completed"}
+                    assert _payload(result) == {"outcome": "completed", "frames_accounted": 1}
                 await _marker(tmp_path, "worker-ended")
                 assert not (tmp_path / "cancel-seen").exists()
 
