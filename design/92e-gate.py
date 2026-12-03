@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO))
 from microclaw.paths import desktop_dir
 
 PREFLIGHT = {
-    "P1": "Desktop quit", "P2": "no process running from install tree",
+    "P1": "no claude.exe process", "P2": "no process running from install tree",
     "P3": "installer can find uv", "P4": "safety config exists",
     "P5": "no outstanding gate or snapshot", "P6": "bridge TCP reachable",
     "P7": "cmd.exe pause returns with NUL stdin",
@@ -195,8 +195,11 @@ class Gate:
 
     @staticmethod
     def desktop_quit(rows):
-        if any((row.get("Name") or "").casefold() == "claude.exe" for row in rows):
-            raise RuntimeError("quit Claude Desktop via the tray")
+        matches = [f"PID {row.get('ProcessId')} ExecutablePath={row.get('ExecutablePath')!r}"
+                   for row in rows if (row.get("Name") or "").casefold() == "claude.exe"]
+        if matches:
+            raise RuntimeError("quit Desktop via the tray and close matching Claude CLI processes: "
+                               + ", ".join(matches))
 
     @staticmethod
     def idle(rows, *trees):
@@ -224,13 +227,14 @@ class Gate:
         return f"{path}; installer must confirm review"
 
     def outstanding(self):
-        leftovers = [self.marker, self.snapshot,
-                     *self.root.parent.glob("microclaw.92e-aside-*"),
+        leftovers = [self.marker, *self.root.parent.glob("microclaw.92e-aside-*"),
                      *self.root.parent.glob("microclaw.92e-fresh*")]
         for path in leftovers:
             if path.exists():
                 detail = path.read_text(encoding="utf-8") if path == self.marker else str(path)
-                raise RuntimeError(f"outstanding recovery or existing snapshot: {detail}")
+                raise RuntimeError(f"outstanding recovery: {detail}")
+        if self.snapshot.exists():
+            raise RuntimeError(f"No run is outstanding. Delete {self.out} or choose another --out.")
 
     def bridge(self):
         if self.args.selftest:
@@ -391,11 +395,14 @@ class Gate:
                 raise ValueError(f"{path}: {entry}")
             commands.append([entry["command"], *entry.get("args", [])])
         if commands:
-            if any(command != commands[0] for command in commands):
+            compared = commands
+            if not self.args.selftest:
+                compared = [[arg.casefold() for arg in command] for command in commands]
+            if any(command != compared[0] for command in compared):
                 raise ValueError("Desktop configs disagree on launch command")
             if not self.args.selftest:
                 expected = gate92c.expected_entry(self.root)
-                if commands[0] != [expected["command"], *expected["args"]]:
+                if compared[0] != [arg.casefold() for arg in [expected["command"], *expected["args"]]]:
                     raise ValueError("Desktop command does not match the freshly installed launcher")
             return commands[0]
         if self.args.selftest:
@@ -428,18 +435,25 @@ class Gate:
                 self.limb(init_id, "MEASURED", f"spawn to initialize {init:.6f} s{annotation}")
                 current = list_id
                 server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-                while (remaining := deadline - time.perf_counter()) > 0:
-                    reply = server.request("tools/list", timeout=remaining)
-                    elapsed = time.perf_counter() - server.spawn
-                    count = len(reply["tools"])
-                    self.log(f"{tag} tools/list poll: {count} tools at {elapsed:.6f} s")
-                    if count >= 50:
-                        self.limb(list_id, "MEASURED",
-                                  f"spawn to full tools/list {elapsed:.6f} s; {count} tools{annotation}")
-                        self.limb(gap_id, "MEASURED", f"gap {elapsed - init:.6f} s{annotation}")
-                        return True
-                    time.sleep(min(0.5, max(0, deadline - time.perf_counter())))
-                raise TimeoutError("full tool list never arrived")
+                # The product awaits startup before replying, so a short list is final.
+                reply = server.request("tools/list", timeout=deadline - time.perf_counter())
+                elapsed = time.perf_counter() - server.spawn
+                count = len(reply["tools"])
+                if count < 50:
+                    try:
+                        diagnosis = server.request("tools/call", {
+                            "name": "microclaw_start", "arguments": {},
+                        }, timeout=5)
+                        detail = repr(gate92c.gate92b.text_of(diagnosis)[:300])
+                    except Exception as exc:
+                        detail = f"diagnostic unavailable ({type(exc).__name__}: {exc})"
+                    self.limb(list_id, "FAIL", f"{count} tools at {elapsed:.6f} s from spawn"
+                              f"{annotation}; microclaw_start says {detail}")
+                    return False
+                self.limb(list_id, "MEASURED",
+                          f"spawn to full tools/list {elapsed:.6f} s; {count} tools{annotation}")
+                self.limb(gap_id, "MEASURED", f"gap {elapsed - init:.6f} s{annotation}")
+                return True
             finally:
                 server.close()
         except Exception as exc:
@@ -635,7 +649,8 @@ class Gate:
             return f"{len(rows)} process(es)" if rows else ""
 
         def diagnostics():
-            since = dt.datetime.fromisoformat((self.out / "run-ended.json").read_text(encoding="utf-8"))
+            ended = json.loads((self.out / "run-ended.json").read_text(encoding="utf-8"))
+            since = dt.datetime.fromisoformat(ended)
             found = []
             for path in gate92c.acquisition_files(self.root, since):
                 for record in gate92c.records(path):
@@ -649,7 +664,7 @@ class Gate:
                 detail = collect()
                 self.limb(key, "PASS" if detail else "FAIL", detail or "none observed")
             except Exception as exc:
-                self.limb(key, "NOT EXERCISED", str(exc))
+                self.limb(key, "FAIL", f"{type(exc).__name__}: {exc}")
         return self.finish("desktop", DESKTOP)
 
 

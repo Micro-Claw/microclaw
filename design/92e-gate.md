@@ -78,7 +78,7 @@ Send the zip and your G1 and G2 observations.
 
 | Limb | Evidence |
 |---|---|
-| P1–P2 | Desktop quit and no running executables under the install tree |
+| P1–P2 | No `claude.exe` process (Desktop or Code) and no running executables under the install tree |
 | P3–P4 | uv found by the installer lookup and safety config present |
 | P5–P7 | No outstanding gate, bridge TCP reachable, NUL-stdin pause probe |
 | S1–S3 | File snapshot, optional Claude Code query, prior install set aside |

@@ -71,7 +71,7 @@ def expect(log, expected):
     assert all(got.get(key) == value for key, value in expected.items()), (got, expected, log)
 
 
-def scenario(fixture, fail):
+def scenario(fixture, fail=False, refuse_startup=False):
     local, roaming = fixture / "local", fixture / "roaming"
     root = local / "microclaw"
     desktop = fixture / "desktop"
@@ -96,7 +96,12 @@ def scenario(fixture, fail):
     for path in (old_backup, unrelated):
         path.write_bytes(b"keep this backup")
     (fixture / "install.py").write_text(INSTALLER, encoding="utf-8")
-    (fixture / "fake_server.py").write_text(s92b.LAUNCHER, encoding="utf-8")
+    server = s92b.LAUNCHER
+    if refuse_startup:
+        # Keep the real server's refused-startup tool list and diagnostic.
+        setup, main = server.rsplit("\nmain()", 1)
+        server = setup + '\nmcp_server._startup = lambda args: (None, "selftest bridge startup refused")\nmain()' + main
+    (fixture / "fake_server.py").write_text(server, encoding="utf-8")
     if fail:
         (fixture / "fail-install").touch()
 
@@ -117,7 +122,7 @@ def scenario(fixture, fail):
         return log
 
     restored = {**{f"R{i}": "PASS" for i in (1, 2, 3, 4, 5, 7)}, "R6": "NOT EXERCISED"}
-    log = invoke("run", int(fail))
+    log = invoke("run", int(fail or refuse_startup))
     expect(log, {**{f"P{i}": "PASS" for i in range(1, 6)}, "P6": "INFO", "P7": "INFO",
                  "S1": "PASS", "S2": "NOT EXERCISED", "S3": "PASS", "M0": "INFO"})
     marker = local / "microclaw.92e-in-progress"
@@ -126,6 +131,13 @@ def scenario(fixture, fail):
                      **{f"C1{s}": "NOT EXERCISED" for s in "EFGHIJ"},
                      **{f"C2{s}": "NOT EXERCISED" for s in "ABCDEFGHIJ"}, **restored})
         assert "PHASE RESTORE PASSED" in log
+    elif refuse_startup:
+        expect(log, {"C1E": "MEASURED", "C1F": "FAIL", "C1G": "NOT EXERCISED",
+                     "C1H": "MEASURED", "C1I": "FAIL", "C1J": "NOT EXERCISED", **restored})
+        for limb in ("C1F", "C1I"):
+            line = next(line for line in log.splitlines() if f" {limb} " in line)
+            assert "4 tools at " in line and " s from spawn" in line, line
+            assert "selftest bridge startup refused" in line, line
     else:
         expect(log, {f"C{i}{s}": "PASS" if s in "ABCD" else "MEASURED"
                      for i in (1, 2) for s in "ABCDEFGHIJ"})
@@ -137,7 +149,22 @@ def scenario(fixture, fail):
         refused = invoke("run", 1, fixture / "second-evidence")
         expect(refused, {"P5": "FAIL", "S1": "NOT EXERCISED"})
         assert marker.exists()
+        # A separate start after run finished supplies the real server's
+        # diagnostics record for the Desktop phase.
+        subprocess.run(
+            [sys.executable, str(fixture / "fake_server.py"), str(root)],
+            cwd=fixture / "system32", env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, check=True, timeout=30,
+        )
+        expect(invoke("desktop", 1), {"D1": "FAIL", "D2": "PASS"})
+        starts = json.loads((out / "desktop-server-start.json").read_text(encoding="utf-8"))
+        assert len(starts) == 1 and starts[0]["record"]["type"] == "server_start", starts
         expect(invoke("restore", 0), restored)
+        stale = fixture / "unmarked-evidence"
+        (stale / "snapshot").mkdir(parents=True)
+        refused = invoke("run", 1, stale)
+        expect(refused, {"P5": "FAIL", "S1": "NOT EXERCISED"})
+        assert f"No run is outstanding. Delete {stale.resolve()} or choose another --out." in refused
     assert "Nothing to restore." in invoke("restore", 0)
     assert all(path.read_bytes() == content for path, content in originals.items())
     assert sorted(p.name for p in root.iterdir()) == sorted(
@@ -150,8 +177,9 @@ def scenario(fixture, fail):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="92e-selftest-") as directory:
-        scenario(Path(directory) / "success", fail=False)
+        scenario(Path(directory) / "success")
         scenario(Path(directory) / "partial-failure", fail=True)
+        scenario(Path(directory) / "startup-refusal", refuse_startup=True)
     print("SELFTEST PASSED")
 
 
