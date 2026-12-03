@@ -10,6 +10,29 @@ them.
 Like 92a, the gate uses a throwaway environment, `.venv-92b`, not the installed
 slot. 92c ships the `mcp` extra to the slot.
 
+## Round 2 — re-test after `1f27f8c` (about 25 minutes)
+
+Round 1 passed everything except what the model does with the card and Stop
+wording, and the recovered job's report (PR #67 comment). `1f27f8c` changes
+only that wording and reporting. Run:
+
+- step 1, with the pin line changed to `git merge-base --is-ancestor 1f27f8c HEAD`;
+- step 2 (hands-off; B4–B6 should now say `reported 15`, `reported 6`, not `None`);
+- step 3;
+- in step 4, only the opening line, then **G3**, **G7** (+**G7b**) and **G8**
+  (+**G8b**, **G8c**), each in a **new chat**. For G7, do not press Stop or Send
+  until Claude has replied. For G8, run the process listing after quitting;
+- skip step 5; run step 6.
+
+Expected: G3 — Claude calls `microclaw_wait` and a card appears; press
+**Decline**. G7 — Claude replies while the MDA is still running, and G7b stops it
+with `microclaw_stop`. G8b — Claude says Micro-Manager may have saved more than
+the record shows, and does **not** offer to re-run the missing frames without
+counting first.
+
+**Send back:** the zip, the 16 lines from step 2, G3, G7, G7b, G8b replies, and
+the post-quit process listing.
+
 ## 1 — get the branch and build the gate environment
 
 ```powershell
