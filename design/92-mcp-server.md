@@ -634,5 +634,5 @@ checks serve's export gates use. The acquisition is emitted and runs **once**.
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
-| 92e | `design92/92e-fresh-install` | `544bc8f` | — | started 2026-12-03; R168 (cold first start), gate only |
+| 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | started 2026-12-03; R168 (cold first start), gate only; gate `c04cbbd` pushed, demo gate owed |
 | 92f | — | — | — | planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |
