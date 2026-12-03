@@ -521,13 +521,13 @@ before either.
   pointing to Chat. Two Desktop processes can each hold a draft, so the final
   publish must be an **exclusive create**. Today there is an `exists()` check,
   then `os.replace`, which overwrites.
-- **Write authority: needs your decision.** design/48 gives write authority only
-  to a launch with `--setup-write-security-config`, so the desktop shortcut
-  (plain `serve`) can never write. Desktop always launches the server with the
-  same fixed command, so a flag cannot do that job here. Proposal: under MCP, a
-  `missing` config enables the single write, and a `blocked` one stays read-only,
-  as in serve. What stops a write nobody asked for is the card, which only a
-  person can answer.
+- **Write authority (operator decision, 2026-12-03).** design/48 gives write
+  authority only to a launch with `--setup-write-security-config`, so the
+  desktop shortcut (plain `serve`) can never write. Desktop always launches the
+  server with the same fixed command, so a flag cannot do that job here. Under
+  MCP, a `missing` config enables the single write, and a `blocked` one stays
+  read-only, as in serve. What stops a write nobody asked for is the card, which
+  only a person can answer.
 - **Restart.** Tools are not unlocked in place (design/48). After the write,
   the person restarts Desktop. The gate measures whether Desktop starts a server
   again by itself after it exits, which would make a reconnect enough. That is
@@ -564,4 +564,4 @@ before either.
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92b (export over MCP; refuses until then) |
 | 92e | `design92/92e-fresh-install` | `544bc8f` | — | started 2026-12-03; R168 (cold first start) and R175 (installer text, interim) |
-| 92f | — | — | — | planned 2026-12-03 (setup through Desktop; write authority awaits an operator decision) |
+| 92f | — | — | — | planned 2026-12-03 (setup through Desktop; write authority decided by the operator 2026-12-03) |
