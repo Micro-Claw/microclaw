@@ -19,7 +19,7 @@ cd D:\Code\microclaw
 git fetch origin
 git checkout design92/92c-install
 git pull
-git merge-base --is-ancestor 4a562b3 HEAD
+git merge-base --is-ancestor 8d7c082 HEAD
 if ($LASTEXITCODE -eq 0) { "PIN OK" } else { "STOP - wrong tree" }
 .\install.bat
 ```
