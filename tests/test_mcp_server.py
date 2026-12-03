@@ -4,7 +4,9 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import anyio
@@ -497,31 +499,45 @@ def test_interrupted_recovery_uses_the_run_submission_record(tmp_path, recorded)
     assert ("Light.Power (restore: entry)" in message) is recorded
 
 
-def test_stdio_observer_logs_eof_and_chains_signals_on_stderr(monkeypatch, capsys):
+@pytest.mark.parametrize("fail_write", [False, True])
+def test_stdio_observer_logs_eof_and_chains_signals_on_stderr(tmp_path, capsys, monkeypatch, fail_write):
     import signal
     from datetime import datetime
     from microclaw import mcp_server
+    from microclaw.conversation import AuditLog
 
+    path = tmp_path / "test_acquisitions.jsonl"
+    audit = AuditLog(path)
     handled = []
 
     def previous(signum, frame):
+        if not fail_write:
+            last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+            assert last["type"] == "server_signal"
+            assert last["signal"] == signal.Signals(signum).name
+            assert last["pid"] == os.getpid()
         handled.append(signum)
+
+    if fail_write:
+        def fail(_record):
+            raise OSError("disk unavailable")
+        monkeypatch.setattr(audit, "append", fail)
 
     async def stdin():
         yield "request\n"
 
-    async def serve(args, lines, stdout):
-        assert [line async for line in lines] == ["request\n"]
-        for signum in observed:
-            signal.raise_signal(signum)
+    async def serve():
+        with mcp_server._observe_stdio(stdin(), audit) as lines:
+            assert [line async for line in lines] == ["request\n"]
+            for signum in observed:
+                signal.raise_signal(signum)
 
     observed = [signal.SIGINT, signal.SIGTERM]
     if hasattr(signal, "SIGBREAK"):
         observed.append(signal.SIGBREAK)
     old = {signum: signal.signal(signum, previous) for signum in observed}
-    monkeypatch.setattr(mcp_server, "_serve", serve)
     try:
-        asyncio.run(mcp_server._observe_stdio(None, stdin(), None))
+        asyncio.run(serve())
         assert all(signal.getsignal(signum) is previous for signum in observed)
     finally:
         for signum, handler in old.items():
@@ -550,6 +566,20 @@ def test_recovery_after_teardown_keeps_the_plain_message(tmp_path):
     recovered = _recover_acquisition(tmp_path)
     assert recovered["status"] == "recovered"
     assert "ended before" not in recovered["message"]
+
+    lifecycle = [
+        {"type": "server_start", "at": "2026-12-03T10:00:00+00:00", "pid": 42},
+        {"type": "server_stdin_eof", "at": "2026-12-03T10:01:00+00:00", "pid": 42},
+        {"type": "server_signal", "signal": "SIGBREAK", "at": "2026-12-03T10:01:01+00:00", "pid": 42},
+    ]
+    (tmp_path / "x_microclaw_acquisitions.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in [lifecycle[0], *records, *lifecycle[1:]]),
+        encoding="utf-8",
+    )
+    (tmp_path / "y_microclaw_acquisitions.jsonl").write_text(
+        json.dumps({**lifecycle[0], "pid": 43}) + "\n", encoding="utf-8",
+    )
+    assert _recover_acquisition(tmp_path) == recovered
 
 
 def test_progress_keeps_count_through_records_that_omit_it(tmp_path):
@@ -590,6 +620,27 @@ def test_stop_reports_when_worker_finishes_without_honouring_it(tmp_path):
                 assert (tmp_path / "worker-ended").exists()
 
     asyncio.run(run())
+
+
+def test_stdio_eof_writes_diagnostic_file_and_leaves_stdout_empty(tmp_path):
+    from datetime import datetime, timedelta
+
+    with subprocess.Popen(
+        [sys.executable, "-c", LAUNCHER, "ready", str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=Path(__file__).resolve().parents[1], text=True, encoding="utf-8",
+    ) as process:
+        stdout, stderr = process.communicate(input="", timeout=20)
+        assert process.returncode == 0, stderr
+    assert stdout == ""
+    assert "MCP stdin EOF" in stderr
+    path, = tmp_path.rglob("*_microclaw_acquisitions.jsonl")
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [record["type"] for record in records] == ["server_start", "server_stdin_eof"]
+    for record in records:
+        assert record["pid"] == process.pid
+        assert datetime.fromisoformat(record["at"]).utcoffset() == timedelta(0)
+        assert "tool_call_id" not in record
 
 
 def test_transport_eof_does_not_stop_job(tmp_path, monkeypatch):

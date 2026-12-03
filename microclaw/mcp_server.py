@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import uuid
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 
 import anyio
@@ -282,7 +282,7 @@ async def _serve(args, stdin, stdout):
     stem = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex
     audit = AuditLog(directory / f"{stem}_microclaw_confirmations.jsonl")
     recovered = _recover_acquisition(directory)
-    writer = AcquisitionDiagnosticWriter(AuditLog(directory / f"{stem}_microclaw_acquisitions.jsonl"))
+    acquisition_audit = AuditLog(directory / f"{stem}_microclaw_acquisitions.jsonl")
     finished = {}
 
     schemas = {
@@ -398,7 +398,6 @@ async def _serve(args, stdin, stdout):
 
     thread = threading.Thread(target=bridge_worker, name="microclaw-mcp-bridge")
     tools.CONFIRM_FN = confirm
-    thread.start()
 
     def onboarding(state):
         prompt = "\n\n".join(block["text"] for block in agent._system_blocks(host=True))
@@ -567,38 +566,48 @@ async def _serve(args, stdin, stdout):
         on_list_resources=list_resources, on_read_resource=read_resource,
     )
     server.middleware.append(observe_cancel)
-    try:
-        async with stdio_server(stdin=stdin, stdout=stdout) as (read, write):
-            await server.run(read, write, server.create_initialization_options())
-    finally:
-        # Keep the worker and diagnostic writer alive after EOF. A host that
-        # terminates the process can still interrupt the underlying run.
-        work.put(None)
-        while active:
-            job = next(iter(active.values()))
-            job.changed.clear()
-            await job.changed.wait()
-        await asyncio.to_thread(thread.join)
-        writer.close()
+    with _observe_stdio(stdin, acquisition_audit) as observed_stdin:
+        writer = AcquisitionDiagnosticWriter(acquisition_audit)
+        thread.start()
+        try:
+            async with stdio_server(stdin=observed_stdin, stdout=stdout) as (read, write):
+                await server.run(read, write, server.create_initialization_options())
+        finally:
+            # Keep the worker and diagnostic writer alive after EOF. A host that
+            # terminates the process can still interrupt the underlying run.
+            work.put(None)
+            while active:
+                job = next(iter(active.values()))
+                job.changed.clear()
+                await job.changed.wait()
+            await asyncio.to_thread(thread.join)
+            writer.close()
 
 
-def _log_stdio_event(event):
-    with suppress(OSError):
-        print(f"{datetime.now(timezone.utc).isoformat()} MCP {event}", file=sys.stderr, flush=True)
+@contextmanager
+def _observe_stdio(stdin, audit):
+    previous = {}
 
+    def observe(kind, message=None, **fields):
+        at = datetime.now(timezone.utc).isoformat()
+        if message:
+            with suppress(Exception):
+                print(f"{at} MCP {message}", file=sys.stderr, flush=True)
+        # A default signal handler can exit the process immediately. Append
+        # and fsync through the same audit log before chaining.
+        with suppress(Exception):
+            audit.append({"type": kind, "at": at, "pid": os.getpid(), **fields})
 
-async def _observe_stdio(args, stdin, stdout):
     async def lines():
         async for line in stdin:
             yield line
-        _log_stdio_event("stdin EOF")
-
-    previous = {}
+        observe("server_stdin_eof", "stdin EOF")
 
     def on_signal(signum, frame):
         handler = previous[signum]
         try:
-            _log_stdio_event(f"received {signal.Signals(signum).name}")
+            name = signal.Signals(signum).name
+            observe("server_signal", f"received {name}", signal=name)
         finally:
             if callable(handler):
                 handler(signum, frame)
@@ -611,8 +620,10 @@ async def _observe_stdio(args, stdin, stdout):
         for name in ("SIGBREAK", "SIGINT", "SIGTERM"):
             signum = getattr(signal, name, None)
             if signum is not None:
-                previous[signum] = signal.signal(signum, on_signal)
-        await _serve(args, lines(), stdout)
+                previous[signum] = signal.getsignal(signum)
+                signal.signal(signum, on_signal)
+        observe("server_start")
+        yield lines()
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
@@ -642,4 +653,4 @@ def run_stdio(args):
             rebind_std_handle_to_fd(0)
             rebind_std_handle_to_fd(1)
 
-        asyncio.run(_observe_stdio(args, anyio.wrap_file(stdin), anyio.wrap_file(stdout)))
+        asyncio.run(_serve(args, anyio.wrap_file(stdin), anyio.wrap_file(stdout)))
