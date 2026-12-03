@@ -31,6 +31,14 @@ def _invalid_constant(value: str) -> None:
     raise ValueError(f"{value} is not valid JSON")
 
 
+def _launcher_command(launcher: Path) -> list[str]:
+    comspec = os.environ.get("ComSpec")
+    cmd = Path(comspec) if comspec else None
+    if cmd is None or not cmd.is_absolute():
+        cmd = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "cmd.exe"
+    return [str(cmd), "/d", "/c", str(launcher)]
+
+
 def register(*, remove: bool = False) -> int:
     home = user_data_dir().resolve()
     launcher = home / "microclaw-mcp.cmd"
@@ -41,6 +49,7 @@ def register(*, remove: bool = False) -> int:
         print(f"MCP launcher is missing at {launcher}. Rerun install.bat.")
         return 1
 
+    command, *args = _launcher_command(launcher)
     paths = desktop_config_paths()
     if not paths:
         print("Claude Desktop was not found. To register later, rerun install.bat or run microclaw register-mcp.")
@@ -63,7 +72,7 @@ def register(*, remove: bool = False) -> int:
                 del config["mcpServers"]["microclaw"]
             else:
                 config.setdefault("mcpServers", {})["microclaw"] = {
-                    "command": str(launcher), "args": [],
+                    "command": command, "args": args,
                 }
             updated = json.dumps(config, indent=2, allow_nan=False) + "\n"
             if original is not None:
@@ -84,12 +93,17 @@ def register(*, remove: bool = False) -> int:
     else:
         try:
             options = dict(stdin=subprocess.DEVNULL, timeout=30, capture_output=True, text=True)
+            if remove:
+                result = subprocess.run([claude, "mcp", "get", "microclaw"], **options)
+                if result.returncode:
+                    print("Skipped Claude Code (no MicroClaw entry)")
+                    return int(failed)
             result = subprocess.run([claude, "mcp", "remove", "--scope", "user", "microclaw"], **options)
             if not remove:
                 # The preliminary removal can fail on a first install. The add
                 # result tells us whether the requested entry is now registered.
                 result = subprocess.run(
-                    [claude, "mcp", "add", "--scope", "user", "microclaw", "--", str(launcher)],
+                    [claude, "mcp", "add", "--scope", "user", "microclaw", "--", command, *args],
                     **options,
                 )
             if result.returncode:

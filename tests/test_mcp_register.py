@@ -10,10 +10,11 @@ from microclaw import mcp_register
 def managed_home(tmp_path, monkeypatch):
     home = tmp_path / "MicroClaw home"
     home.mkdir()
-    (home / "update-state.json").write_text("{}")
-    (home / "active-slot.txt").write_text("a\n")
+    (home / "update-state.json").write_text("{}", encoding="utf-8")
+    (home / "active-slot.txt").write_text("a\n", encoding="utf-8")
     (home / "microclaw-mcp.cmd").touch()
     monkeypatch.setattr(mcp_register, "user_data_dir", lambda: home)
+    monkeypatch.setenv("ComSpec", str(tmp_path / "Windows shell" / "cmd.exe"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setattr(mcp_register.shutil, "which", lambda name: None)
@@ -36,7 +37,10 @@ def test_desktop_registration_round_trip(managed_home, tmp_path, capsys):
         paths.append(path)
     assert mcp_register.desktop_config_paths() == paths
     assert mcp_register.register() == 0
-    expected = {"command": str(managed_home / "microclaw-mcp.cmd"), "args": []}
+    expected = {
+        "command": str(tmp_path / "Windows shell" / "cmd.exe"),
+        "args": ["/d", "/c", str(managed_home / "microclaw-mcp.cmd")],
+    }
     for path in paths:
         written = json.loads(path.read_text(encoding="utf-8"))
         assert written == {**config, "mcpServers": {**config["mcpServers"], "microclaw": expected}}
@@ -66,12 +70,14 @@ def test_invalid_desktop_config_is_preserved_and_other_locations_still_work(
     assert mcp_register.register() == 1
     assert broken.read_bytes() == invalid
     assert f"Skipped {broken}" in capsys.readouterr().out
-    assert "microclaw" in json.loads(healthy.read_text())["mcpServers"]
+    assert "microclaw" in json.loads(healthy.read_text(encoding="utf-8"))["mcpServers"]
 
 
-def test_claude_code_cli_dispatch_and_argv(managed_home, monkeypatch, capsys):
+def test_claude_code_cli_dispatch_and_argv(managed_home, tmp_path, monkeypatch, capsys):
     from microclaw.__main__ import main
 
+    monkeypatch.delenv("ComSpec")
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
     calls = []
 
     def run(command, **kwargs):
@@ -91,7 +97,9 @@ def test_claude_code_cli_dispatch_and_argv(managed_home, monkeypatch, capsys):
     assert calls == [
         remove,
         ["claude.exe", "mcp", "add", "--scope", "user", "microclaw", "--",
+         str(tmp_path / "Windows" / "System32" / "cmd.exe"), "/d", "/c",
          str(managed_home / "microclaw-mcp.cmd")],
+        ["claude.exe", "mcp", "get", "microclaw"],
         remove,
     ]
     output = capsys.readouterr().out
@@ -104,3 +112,19 @@ def test_missing_managed_layout_refuses_registration(managed_home, capsys, missi
     (managed_home / missing).unlink()
     assert mcp_register.register() == 1
     assert "install.bat" in capsys.readouterr().out
+
+
+def test_claude_code_remove_skips_missing_entry(managed_home, monkeypatch, capsys):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["timeout"] > 0
+        return subprocess.CompletedProcess(command, 1, "", "No MCP server found")
+
+    monkeypatch.setattr(mcp_register.shutil, "which", lambda name: "claude.exe")
+    monkeypatch.setattr(mcp_register.subprocess, "run", run)
+    assert mcp_register.register(remove=True) == 0
+    assert calls == [["claude.exe", "mcp", "get", "microclaw"]]
+    assert "Skipped Claude Code (no MicroClaw entry)" in capsys.readouterr().out
