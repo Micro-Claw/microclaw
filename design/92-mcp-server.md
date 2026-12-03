@@ -495,10 +495,18 @@ I4 2.2 s, and only I3 failing, from the scoring defect.
   It then checks that nothing points into its evidence folder.
 
 **92f — setup through Claude Desktop.** Today a fresh machine needs an API key
-once, for setup, even if the person only uses Desktop. 92f lets
-`microclaw mcp` run serve's setup itself. **It adds no second setup:** it
-reuses `setup_tools.py` (`SETUP_TOOL_REGISTRY`, `SetupDraft`,
-`SetupWriteCapability`, `write_security_config`) and the card from D3.
+once, for setup, even if the person only uses Desktop. A Claude subscription is
+much easier to get than an API key, so 92f lets `microclaw mcp` run setup
+itself. **It adds no second setup:** it reuses `setup_tools.py`
+(`SETUP_TOOL_REGISTRY`, `SetupDraft`, `SetupWriteCapability`,
+`write_security_config`) and the card from D3.
+
+**`serve` stays the primary route and must not change** (operator, 2026-12-03).
+Every change to shared code is checked against serve: the setup tools, their
+schemas, `SETUP_FIRST_MESSAGE` and the browser flow behave as they do today, and
+serve's existing setup tests pass unchanged. The one shared change, the exclusive
+create below, gives serve the same result except in a race it could not win
+before either.
 
 - **Startup.** When `classify_safety_config` says the config is `missing` or
   `blocked`, `_startup` connects the way `SetupSession` does (no guard, then
@@ -530,10 +538,11 @@ reuses `setup_tools.py` (`SETUP_TOOL_REGISTRY`, `SetupDraft`,
   now confirms with a card in Chat, so the host text should use the normal save
   guidance. Replay the interview opening on a recorded payload before and after
   the change.
-- **Installer (R175's real fix).** Once 92f works, the installer does not start
-  browser setup by itself. It says: restart Claude Desktop and ask it to set up
-  MicroClaw, or, for the browser app, run the one-time setup command (needs an
-  API key or a local model). It adds no prompt.
+- **Installer (R175's real fix).** Browser setup still starts after the bridge
+  check, as today, because serve is the primary route. The text before it adds
+  the second route: with only a Claude subscription, close this window, restart
+  Claude Desktop and ask it to set up MicroClaw. The browser setup needs an API
+  key or a local model. It adds no prompt.
 - **Tests** drive the real stdio server with the `mcp` SDK client against a
   missing config: the setup tools are listed and hardware tools are not; an
   approved card writes the file once; a declined card writes nothing; the Code
