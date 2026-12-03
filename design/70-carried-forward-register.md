@@ -126,6 +126,7 @@ Rows added since the triage:
 | `R166` | `design/91` block 91f's demo-machine probe, scored from artifacts 2026-12-01 |
 | `R167`–`R168` | `design/92` block 92a's demo gate, scored from artifacts 2026-12-02 |
 | `R169`–`R174` | `design/92` block 92b's demo gate, two rounds, scored from artifacts 2026-12-03 |
+| `R175` | `design/92` block 92c's review, 2026-12-03 |
 
 
 ## The work queue
@@ -248,6 +249,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R170` | [A recovered MCP job does not count the frames its dataset holds](#r170) | LOW | SMALL |  |
 | `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
+| `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
 
 **Demo machine**
 
@@ -3548,17 +3550,17 @@ the model" as the actual blast radius.
 
 ### R169 — Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes
 
-**Desktop's quit closes the server's input, then terminates the process before a running job ends** (92c measured the first half; 92b's headline said the opposite).
+**Desktop's quit closes the server's input, then terminates the process within about 3 s** (92c Q2; 92b's headline missed the close).
 
 - **What happened** — 92b gate G8, both rounds: a 12-frame, 10 s timelapse; Desktop quit ~20 s in. Afterwards no `microclaw mcp` process was left (round 2, listing run twice). The acquisition record stops at frame 3 with no finish, writer or teardown record, while the dataset holds 12 of 12: AcqEngJ ran the submitted events without the server. B10 tests stdin EOF, after which the server finishes the job; a kill is a different event.
 - **Why it matters** — everything MicroClaw does after the `with` block (restoration, the final record, the reservation close) does not run. Harmless on the demo camera. On a rig, run-scoped state the tool changed stays changed and nothing says so.
 - **What a fix would look like** — measure what Desktop does on quit (any stdin close or signal before the kill, and the grace period). If there is a window, finish restoration in it. Otherwise the recovered-job report names the run-scoped state that may not have been restored, from the run's own records.
 - **Where** — DEMO.
-- **Block** — NONE. 92c measured it and did not fix it.
+- **Block** — NONE. 92c built the report half of the fix: the record carries the run's restoration targets, and the recovered report names them and says restoration was not confirmed. That is unit-tested only. The gate run had no hook, so there was nothing to name. What is left: rig evidence of the report for a run with a restoring hook. An illumination-only hook writes power with no restoration target, so the report says nothing about it.
 - **Importance** — MEDIUM: n=3 on the demo camera; the rig consequence is inferred, not observed.
 - **Effort** — MEDIUM
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
-- **92c gate Q2, 2026-12-03** — same 12-frame, 10 s timelapse, quit ~17 s in. The record holds frames 1 and 2 (13:53:58, 13:54:08), then `server_stdin_eof` at 13:54:15.5, then nothing: no signal record, no finish, no teardown, and no process left. The dataset holds 12 of 12, last written 13:55:48. So Desktop gives a window after EOF but kills within **93 s** of it, and only an upper bound is known: Desktop wrote no MCP log to time the kill. The fix shape above stands. Restoration can start at EOF instead of waiting for the job, but a run longer than the window still needs the recovered-job report.
+- **92c gate Q2, 2026-12-03** — same 12-frame, 10 s timelapse, quit ~17 s in. The record holds frames 1 and 2 (13:53:58, 13:54:08), then `server_stdin_eof` at 13:54:15.5, then nothing: no signal record, no finish, no teardown, and no process left. The dataset holds 12 of 12, last written 13:55:48. Frame 3 was due ~13:54:18.2 at the run's measured 10.05 s cadence and has no record. At ≥1 s per frame, `run_timelapse` writes a progress record for every frame. `_serve` waits for the active job after EOF (92b B10), so the process was killed **within about 3 s of EOF**, not on its own. So restoring in the window is not a real option, and the recovered-job report is the fix.
 
 ### R170 — A recovered MCP job does not count the frames its dataset holds
 
@@ -3612,3 +3614,13 @@ the model" as the actual blast radius.
 - **Importance** — LOW
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
+
+### R175 — A fresh `install.bat` tells a Desktop-only user they need an API key
+
+- **What happened** — found in 92c's review, not on the gate (the gate's install was an upgrade, which skips setup). On a fresh install, once the bridge answers, `install.bat` prints "You need an Anthropic API key from console.anthropic.com" and opens the browser setup. Since 92c the same installer registers MicroClaw with Claude Desktop, which needs no key.
+- **Why it matters** — a user who only wants Desktop is told they need a paid API key and is put into a setup they do not need.
+- **What a fix would look like** — say both routes: Claude Desktop is ready after a restart, and the browser app needs a key. Make the browser setup something the user chooses.
+- **Where** — LOCAL; a demo-machine fresh install shows it.
+- **Importance** — MEDIUM
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.

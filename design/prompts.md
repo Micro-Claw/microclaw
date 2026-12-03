@@ -12137,9 +12137,19 @@ context is scoring a different machine.
 
 **Measure the event before writing its headline.** R169 said Desktop kills
 the server without closing its input. 92c's records show stdin EOF first, then
-a kill within 93 s. The fix it suggested (restore inside the window) depends on
-exactly that difference.
+the kill.
+
+**Bound an event by the nearest record that should exist, not by the last one
+that does.** The first reconciliation, written on the machine, put the kill
+"within 93 s" of EOF: the time from EOF to the dataset's last write. But the
+run writes a record for every frame at its 10 s cadence, and frame 3, due 3 s
+after EOF, has none. So the kill came within about 3 s, and "restore inside the
+window" stopped being a fix. A record that is missing is a measurement too.
+
+**An evidence log from the wrong process context looks like a pass.** The
+`install` log that says PASSED came from a shell inside Desktop's package: it
+counted one config file twice, and its I4 was not a first start. The
+operator's own run is the evidence. Name which file is which in the record.
 
 **Counts.** One trip, every phase passed after two gate fixes made on the
-machine (`41f16bb`, `a712ccf`). No product defect. CI on `a712ccf`: Ubuntu
-passed, Windows still running when this was written.
+machine (`41f16bb`, `a712ccf`). No product defect. R175 (installer API-key prompt) opened from review.
