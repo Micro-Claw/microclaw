@@ -649,6 +649,46 @@ safer outcome.
   bounds should be editable. Today neither route can do it, because both refuse
   to overwrite. The person must move the file aside and run setup again (R176).
 
+**92f demo gate, round 1 (2026-12-04, pin `a48acf5`): FAIL on K1/K2.**
+Scored from the evidence zip and the server's confirmation logs.
+- Aside A1–A5 and restore R0–R3 passed. The installer's R175 text printed
+  before browser setup, and the folder stayed absent with NO BOUNDS.
+- **The write was redirected (R178).** The Chat card was approved by
+  `claude-ai` and published `safety_config.yaml` into
+  `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\microclaw`. The real
+  `%APPDATA%\microclaw` did not exist. K3–K6 passed; K7/K8 were not exercised.
+  Beyond the runbook (operator, same day), step 6 ran on the redirected file.
+  The restarted Desktop server loaded it, refused Z = 50000 at the 10,000 µm
+  bound (G5), and asked one combined card for 600 frames plus a burst, which
+  was declined (G6, no dataset). So the redirect **splits** the config between
+  Desktop and every other route; it does not break Desktop.
+- **Probe, same day:** a process inside the package wrote with the same
+  sequence, and a process outside it checked. Writes are redirected only when
+  the folder is new to the package. A folder created outside first is written in
+  place, and an existing redirected copy keeps winning (R178 has the three
+  cases). The gate's redirected folder was made by the **declined** Code-tab
+  attempt, because the write runs `mkdir` before the card.
+- G1/G3: the decisions were right (Code tab declined with its reason; Chat
+  approved), but each reply described the card as pending, because the decision
+  lands after the model's turn (R179). G4 snapped again (R172, n+1). G2 was not
+  observable: no MicroClaw tool log is reachable in Desktop's data. Desktop
+  asked no tool permission. The approval came 294 s into the 300 s card window
+  (R181). Ctrl+C in step 2 printed a traceback and skipped the fallback text
+  (R180).
+- **Gate defects for round 2.** K4 looks for temporary files only at the real
+  path. Restore leaves the empty package folder. Step 1 claims the stored key
+  is set aside, but it lives in the Windows keyring (`from keyring`). G2 needs
+  an observable. G4's prompt invites a snap. The zip goes to
+  `%USERPROFILE%\Desktop`, which is not the redirected Desktop.
+
+**Round 2 decision (2026-12-04): fix R178 in 92f.** `install.bat` creates
+`%APPDATA%\microclaw` from outside the package. The setup write creates no
+folder, refuses a resolved target under `Packages\*\LocalCache` with a reason
+naming the installer, and runs nothing before the card that leaves state behind.
+A package copy left by an earlier setup is moved to the real path by the
+installer. Tests are unit-level; the gate reruns on the demo machine, with K1/K2
+as the limbs that matter and a fresh-folder case that reproduces round 1.
+
 **92d — export over MCP** (after 92f). D5's call record. The server stores each
 completed call once, with its job id and dispatch order, and never a `running`
 snapshot. `export_session_script` reads a stable snapshot of it, shaped into
@@ -671,4 +711,4 @@ checks serve's export gates use. The acquisition is emitted and runs **once**.
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
 | 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | demo gate passed 2026-12-04 (one trip, pin `c04cbbd`, no gate fix); R168 closed (first start ~5 s); R172 n+1 |
-| 92f | `design92/92f-desktop-setup` | `46200f1` | #70 | implementation `a48acf5` reviewed 2026-12-04 (one revision); gate `design/92f-gate.md` pushed; planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |
+| 92f | `design92/92f-desktop-setup` | `46200f1` | #70 | demo gate round 1 FAILED 2026-12-04 (pin `a48acf5`): write redirected into Desktop's package (R178), probed the same day; round 2 fixes R178; R178–R181 opened; implementation `a48acf5` reviewed 2026-12-04 (one revision); gate `design/92f-gate.md` pushed; planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |
