@@ -130,6 +130,7 @@ Rows added since the triage:
 | `R176` | `design/92` 92f's plan, operator, 2026-12-03 |
 | `R177` | PR #69's Windows CI run, 2026-12-03 |
 | `R178`–`R181` | `design/92` block 92f's demo gate and redirect probe, scored from artifacts 2026-12-04 |
+| `R182` | `design/92` block 92f's round 2 demo gate, scored from artifacts 2026-12-04 |
 
 
 ## The work queue
@@ -252,10 +253,11 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R170` | [A recovered MCP job does not count the frames its dataset holds](#r170) | LOW | SMALL |  |
 | `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
-| `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
+| ~~`R175`~~ | ~~[A fresh `install.bat` tells a Desktop-only user they need an API key](#r175)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
 | `R176` | [Neither route can change the security bounds after the microscope changes](#r176) | LOW | MEDIUM |  |
 | `R177` | [Two worker-lifetime and file-lock tests failed once each on Windows CI](#r177) | LOW | SMALL |  |
 | `R180` | [Stopping browser setup with Ctrl+C prints a traceback and skips the installer's fallback text](#r180) | LOW | SMALL |  |
+| `R182` | [The burst clause tells a 600-frame run that thousands of further exposures may occur](#r182) | LOW | SMALL |  |
 
 **Demo machine**
 
@@ -283,7 +285,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM |  |
 | `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
-| `R178` | [Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see](#r178) | HIGH | SMALL | **92f** |
+| ~~`R178`~~ | ~~[Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see](#r178)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
 | `R179` | [A card's decision arrives after the model's turn, so its reply describes the card as pending](#r179) | MEDIUM | SMALL |  |
 | `R181` | [The card's 300 s window was 6 s from expiring when a person approved after reading the YAML](#r181) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
@@ -3637,6 +3639,7 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
+- **Status** — **CLOSED 2026-12-04 by 92f (PR #70).** The installer names both routes before browser setup (both 92f gate rounds), and round 2 set up a fresh machine through Desktop with no API key: approved in Chat, written to `%APPDATA%\microclaw`, enforced after a restart.
 
 ### R176 — Neither route can change the security bounds after the microscope changes
 
@@ -3675,6 +3678,7 @@ the model" as the actual blast radius.
 - **Importance** — HIGH: it defeats 92f's purpose on every fresh machine.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f demo gate and probe, PR #70, 2026-12-04.
+- **Status** — **CLOSED 2026-12-04 by 92f round 2 (PR #70, `faae9f1`).** `install.bat` creates the folder; the write creates none and refuses a package target. Demo gate: with the folder removed, an approved write refused naming the installer and left nothing in either place (F1, F2); with it present, the write landed at the real path and nothing appeared in the package (K1, K2). The case-C migration of an existing package copy was not exercised on the rig.
 
 ### R179 — A card's decision arrives after the model's turn, so its reply describes the card as pending
 
@@ -3685,6 +3689,7 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+- **92f round 2, 2026-12-04** — the same in both tabs. G1 (Code tab, declined 14:05:01) said the config was "waiting for you to approve the confirmation card" and offered Chat or serve. G7 (Chat) said the timelapse was waiting for approval while the card above it read `declined` (14:13:29).
 
 ### R180 — Stopping browser setup with Ctrl+C prints a traceback and skips the installer's fallback text
 
@@ -3695,6 +3700,7 @@ the model" as the actual blast radius.
 - **Importance** — LOW
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+- **92f round 2, 2026-12-04** — the same traceback at step 2, and no `Browser setup did not finish`. n=2.
 
 ### R181 — The card's 300 s window was 6 s from expiring when a person approved after reading the YAML
 
@@ -3705,3 +3711,13 @@ the model" as the actual blast radius.
 - **Importance** — LOW: n=1, recoverable.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+
+### R182 — The burst clause tells a 600-frame run that thousands of further exposures may occur
+
+- **What happened** — 92f round 2, G7: a 600-frame, zero-interval timelapse asked one card, which said the burst could not be stopped promptly and "thousands of further exposures may occur". A 600-frame burst has at most 600 exposures. The sentence is fixed text in `_authorize_acquisition` (`tools.py`), written by design/60 D5 for a 100,000-frame run.
+- **Why it matters** — a card that overstates a small run teaches people to skim the card that is right about a large one.
+- **What a fix would look like** — word the clause from the plan: up to `plan.frames` exposures, quoted as a number, never "thousands".
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f round 2 demo gate, PR #70, 2026-12-04.

@@ -689,6 +689,35 @@ A package copy left by an earlier setup is moved to the real path by the
 installer. Tests are unit-level; the gate reruns on the demo machine, with K1/K2
 as the limbs that matter and a fresh-folder case that reproduces round 1.
 
+**92f demo gate, round 2 (2026-12-04, pin `faae9f1`): PASSED, one trip, no
+gate fix.** Scored from the evidence zip, the server's confirmation logs and
+the restored folder's hashes.
+- Aside A1–A5, refused F1–F3, check K1–K9 and restore R0–R3 all passed. The
+  installer created `%APPDATA%\microclaw` (step 2: FOLDER PRESENT, NO BOUNDS).
+- **R178 is fixed both ways.** With the folder removed, the approved write
+  refused naming the installer and left nothing at the real path or in the
+  package (F1, F2). With the folder present, the card named the real path, the
+  write landed there (K1, 288 bytes, `ready` through the real loader), and no
+  `microclaw` folder appeared in the package (K2). G8 printed `ready` from
+  outside Desktop, so serve and the icon see the same file.
+- The decisions agree across phases: 14:05:01 Code-tab decline
+  (`local-agent-mode-microclaw`, with the Chat reason), 14:07:44 approval of
+  the refused write, 14:10:59 approval of the real write (both `claude-ai`),
+  14:13:29 the timelapse card declined. K6 counted 1 decline of 3.
+- After a full restart: G5 read the state with no snap (the prompt said not to
+  take an image, so R172 is neither confirmed nor cleared), G6 refused
+  Z = 50000 at 10,000 µm with Z at 0, and G7 asked **one** card for 600 frames
+  at zero interval; declined, no dataset. K8 refused the same move on a fresh
+  server.
+- R179 again, in both tabs (G1 and G7). R180 again at step 2. The card's burst
+  clause told a 600-frame run that "thousands of further exposures may occur"
+  (R182). In step 5 the model asked in chat before calling the writer, so the
+  card came on a second message. That is model behaviour; no limb depends on it.
+- G2 was observable this round: Chat shows each tool call as an expandable row
+  (`list_stage_axes`, `read_stage_positions`, `review_security_config`,
+  `write_security_config`, `microclaw_wait`). Restore put back the three
+  original files with hashes equal to the aside manifest.
+
 **92d — export over MCP** (after 92f). D5's call record. The server stores each
 completed call once, with its job id and dispatch order, and never a `running`
 snapshot. `export_session_script` reads a stable snapshot of it, shaped into
@@ -711,4 +740,4 @@ checks serve's export gates use. The acquisition is emitted and runs **once**.
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
 | 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | demo gate passed 2026-12-04 (one trip, pin `c04cbbd`, no gate fix); R168 closed (first start ~5 s); R172 n+1 |
-| 92f | `design92/92f-desktop-setup` | `46200f1` | #70 | round 2 implementation `faae9f1` (Codex, bundled CLI 0.171.0-alpha) reviewed 2026-12-04, gate round 2 pushed (pin `faae9f1`); demo gate round 1 FAILED 2026-12-04 (pin `a48acf5`): write redirected into Desktop's package (R178), probed the same day; round 2 fixes R178; R178–R181 opened; implementation `a48acf5` reviewed 2026-12-04 (one revision); gate `design/92f-gate.md` pushed; planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |
+| 92f | `design92/92f-desktop-setup` | `46200f1` | #70 | **demo gate round 2 PASSED 2026-12-04** (pin `faae9f1`, one trip, no gate fix); R175, R178 closed; R179, R180 n+1; R182 opened; round 2 implementation `faae9f1` (Codex, bundled CLI 0.171.0-alpha) reviewed 2026-12-04, gate round 2 pushed (pin `faae9f1`); demo gate round 1 FAILED 2026-12-04 (pin `a48acf5`): write redirected into Desktop's package (R178), probed the same day; round 2 fixes R178; R178–R181 opened; implementation `a48acf5` reviewed 2026-12-04 (one revision); gate `design/92f-gate.md` pushed; planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |
