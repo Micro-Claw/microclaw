@@ -92,8 +92,10 @@ goto :installed_done
 :bridge_ready
 echo.
 echo   The Micro-Manager bridge answered.
-echo   You need an Anthropic API key from console.anthropic.com. The browser page
-echo   will ask for the key and can store it securely on this machine.
+echo   Browser setup needs an Anthropic API key from console.anthropic.com
+echo   or a local model. The browser page can store the key on this machine.
+echo   With only a Claude subscription, close this window, then quit and
+echo   reopen Claude Desktop and ask it to set up Microclaw in Chat.
 echo.
 echo   Starting restricted browser setup...
 echo.
@@ -107,8 +109,11 @@ rem what makes the read-only promise printed above true.
 "%MC_EXE%" %MC_SETUP_ARGS% serve
 if not errorlevel 1 goto :installed_done
 echo.
-echo   Browser setup did not finish, but Microclaw is installed. Resolve
-echo   the message above and retry with:
+echo   Browser setup did not finish, but Microclaw is installed.
+echo   With only a Claude subscription, close this window, then quit and
+echo   reopen Claude Desktop and ask it to set up Microclaw in Chat.
+echo   To retry browser setup with an API key or a local model, resolve the
+echo   message above and run:
 echo     "%MC_EXE%" --setup-write-security-config serve
 echo.
 :installed_done

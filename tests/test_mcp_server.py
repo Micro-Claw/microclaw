@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from microclaw import config, credentials, knowledge_manager, session_startup, shortcut, skill_store, tools
+from microclaw import config, credentials, knowledge_manager, paths, session_startup, shortcut, skill_store, tools
 from microclaw.__main__ import main
 from microclaw.authorization import RigAuthorizationError
 from microclaw.image_analysis import image_content
@@ -43,6 +43,12 @@ mcp_server.CARD_HANDSHAKE_TIMEOUT_S = 0.8 if case == "handshake" else 8
 if case == "visible-timeout":
     mcp_cards.CONFIRM_TIMEOUT_S = 0.75
 path = directory / "bounds.yaml"
+setup = case.startswith("setup-")
+if setup:
+    paths.default_safety_config = config.default_safety_config = lambda: path
+    mcp_server.default_safety_config = paths.default_safety_config
+if case == "setup-blocked":
+    path.write_text("[invalid", encoding="utf-8")
 knowledge_manager.KNOWLEDGE_PATH = directory / "knowledge.yaml"
 knowledge_manager.KNOWLEDGE_PATH.write_text("samples: {test_sample: {medium: water}}", encoding="utf-8")
 skill_store.discovery_text = lambda: "Test publisher skill discovery."
@@ -67,7 +73,7 @@ shortcut.pause_on_exit = unexpected_pause
 real_validate = config.validate_safety_config
 
 def validate(path):
-    if case in {"missing", "invalid"}:
+    if setup or case in {"missing", "invalid"}:
         return real_validate(path)
     return config.ConfigValidationResult(
         Path(path),
@@ -83,11 +89,20 @@ if case == "invalid":
 class Controller:
     def __init__(self, *, port, guard):
         assert port == 9876
-        assert guard is not None
+        assert (guard is None) == setup
+        self.core = object()
         (directory / "connected").touch()
 
     def is_connected(self):
-        return case != "unreachable"
+        return case not in {"unreachable", "setup-unreachable"}
+
+if setup:
+    session_startup.MicroscopeController = Controller
+    from microclaw import setup_tools
+    setup_tools.enumerate_rig = lambda core: {
+        "facts": {"core_device_assignments": {"focus": "Z"},
+                  "devices": [{"label": "Z", "device_type": "StageDevice"}]},
+    }
 
 def controller_factory(port, parsed):
     return real_connect(port, parsed, controller_factory=Controller)
@@ -158,7 +173,10 @@ def count_execute(name, *args, **kwargs):
     return real_execute(name, *args, **kwargs)
 
 tools.execute_tool = count_execute
-sys.argv = ["microclaw", "--port", "9876", "--safety-config", str(path), "mcp"]
+sys.argv = ["microclaw", "--port", "9876"]
+if not setup or case == "setup-explicit":
+    sys.argv += ["--safety-config", str(path)]
+sys.argv += ["mcp"]
 main()
 """
 
@@ -228,6 +246,8 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
                 assert text.startswith("You are MicroClaw")
                 assert "test_sample" in text
                 assert "this rig's profile is incomplete" in text
+                assert 'save_knowledge(category="rig", key=<topic>)' in text
+                assert "approves each save in a card" in text
                 assert "Test publisher skill discovery" in text
                 assert "Only the person can answer" in text
                 assert '## Current system state\n\n{"x_um": 12.5}' in text
@@ -250,9 +270,9 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
 
 
 @pytest.mark.parametrize(("case", "diagnostic", "action", "connected", "validated"), [
-    ("missing", "No safety config at", "once to set this machine up", False, False),
-    ("blocked", "are not valid and reviewed", "once to set this machine up", False, False),
-    ("invalid", "are not valid and reviewed", "once to set this machine up", False, False),
+    ("missing", "No safety config at", "--safety-config", False, False),
+    ("blocked", "invalid or unreviewed", "--safety-config", False, False),
+    ("invalid", "invalid or unreviewed", "--safety-config", False, False),
     ("unreachable", "Could not connect to Micro-Manager", "enable its ZMQ server", True, False),
     ("unauthorized", "Test rig authorization refused.", "Review the rig and its security bounds", True, True),
 ])
@@ -267,7 +287,7 @@ def test_startup_failures_allow_handshake(tmp_path, case, diagnostic, action, co
                 text = (await client.call_tool("microclaw_start")).content[0].text
                 assert diagnostic in text
                 assert action in text
-                assert "restart the MCP server" in text
+                assert "quit Claude Desktop fully and open it again" in text
 
     asyncio.run(run())
     assert (tmp_path / "connected").exists() == connected
@@ -300,7 +320,7 @@ def test_confirmation_declines_without_input(tmp_path):
                 payload = json.loads(result.content[0].text)
                 assert "User declined to save" in payload["error"]
                 assert "This host cannot show a MicroClaw confirmation" in payload["confirmation"]
-                assert "`microclaw serve`" in payload["confirmation"]
+                assert "Claude Desktop's Chat tab" in payload["confirmation"]
                 assert "test-host" in payload["confirmation"]
                 assert "should_not_save" not in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")
 
@@ -363,8 +383,8 @@ async def _marker(directory, name):
 SAVE = {"category": "samples", "key": "new_sample", "value": {"medium": "oil"}}
 
 
-async def _issue_card(client):
-    initial = _payload(await client.call_tool("save_knowledge", SAVE))
+async def _issue_card(client, name="save_knowledge", arguments=SAVE):
+    initial = _payload(await client.call_tool(name, arguments))
     assert initial["status"] == "awaiting_confirmation"
     assert "microclaw_wait" in initial["message"]
     job = {"job_id": initial["job_id"]}
@@ -765,3 +785,112 @@ def test_confirmation_declined_and_late_click_refused(tmp_path, resolution):
 
     asyncio.run(run())
     assert "new_sample" not in (tmp_path / "knowledge.yaml").read_text(encoding="utf-8")
+
+@pytest.mark.parametrize("case", ["setup-missing", "setup-blocked", "setup-explicit", "setup-unreachable"])
+def test_desktop_setup_startup(tmp_path, case):
+    from microclaw.setup_tools import SETUP_TOOL_SCHEMAS
+
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, case) as client:
+                await client.initialize()
+                names = {tool.name for tool in (await client.list_tools()).tools}
+                text = (await client.call_tool("microclaw_start")).content[0].text
+                if case in {"setup-explicit", "setup-unreachable"}:
+                    assert names == {"microclaw_start", "microclaw_card_status",
+                                     "microclaw_card_event", "microclaw_answer"}
+                    assert "quit Claude Desktop fully and open it again" in text
+                    assert ("--safety-config" if case == "setup-explicit" else "ZMQ") in text
+                    return
+                expected = {schema["name"] for schema in SETUP_TOOL_SCHEMAS}
+                if case == "setup-blocked":
+                    expected.remove("write_security_config")
+                    assert "invalid or unreviewed" in text
+                    refused = _payload(await client.call_tool("write_security_config"))
+                    assert "SETUP REFUSAL" in refused["error"]
+                assert names == expected | {"microclaw_start", "microclaw_wait", "microclaw_jobs",
+                                            "microclaw_stop", "microclaw_answer", "microclaw_card_status",
+                                            "microclaw_card_event"}
+                assert "Security bounds are not set" in text
+                assert "Microclaw is in setup mode" in text
+                refused = _payload(await client.call_tool("snap_and_analyze"))
+                assert "hardware control is locked" in refused["error"]
+
+    asyncio.run(run())
+    if case == "setup-blocked":
+        assert (tmp_path / "bounds.yaml").read_bytes() == b"[invalid"
+
+
+@pytest.mark.parametrize("decision", ["approve", "decline", "code"])
+def test_desktop_setup_write_card(tmp_path, decision):
+    target = tmp_path / "bounds.yaml"
+
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "setup-missing", ui=True) as model, _client(
+                tmp_path, "setup-missing", name="claude-ai",
+            ) as app:
+                await model.initialize()
+                await app.initialize()
+                for endpoint, position in (("low", 1), ("high", 2)):
+                    result = _payload(await model.call_tool("record_proposed_stage_bound", {
+                        "axis_id": "Z.z", "endpoint": endpoint, "position_um": position,
+                    }))
+                    assert "error" not in result
+                result = _payload(await model.call_tool("set_proposed_acquisition_prompts", {
+                    "confirm_above_frames": 500, "confirm_above_duration_s": 1200,
+                }))
+                assert "error" not in result
+                job, card, nonce = await _issue_card(model, "write_security_config", {})
+                assert not target.exists()
+                answer = {**card, "nonce": nonce, "approve": decision != "decline"}
+                if decision == "code":
+                    event = await model.call_tool("microclaw_card_event", {
+                        **card, "event": "tool_result_received",
+                    })
+                    assert "Code tab" in _payload(event)["decision"]
+                    assert "Chat" in _payload(await model.call_tool("microclaw_answer", answer))["error"]
+                else:
+                    event = await app.call_tool("microclaw_card_event", {
+                        **card, "event": "tool_result_received",
+                    })
+                    assert _payload(event)["visible"]
+                    assert _payload(await app.call_tool("microclaw_answer", answer)) == {
+                        "decision": {"approve": "approved", "decline": "declined"}[decision],
+                    }
+                result = await _finish(model, job)
+                if decision != "approve":
+                    assert "SETUP REFUSAL" in result["error"]
+                    assert not target.exists()
+                    return
+                assert result["restart_required"]
+                assert "quit Claude Desktop fully and open it again" in result["message"]
+                saved = target.read_bytes()
+                assert b"reviewed: true" in saved
+                assert "error" in _payload(await app.call_tool("microclaw_answer", answer))
+                for client in (model, app):
+                    retry = _payload(await client.call_tool("write_security_config"))
+                    assert retry["restart_required"]
+                assert target.read_bytes() == saved
+
+    asyncio.run(run())
+
+
+def test_desktop_setup_retires_when_config_appears(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "setup-missing") as client:
+                await client.initialize()
+                assert "error" not in _payload(await client.call_tool("list_stage_axes"))
+                target = tmp_path / "bounds.yaml"
+                target.write_bytes(b"written externally")
+                result = _payload(await client.call_tool("review_security_config"))
+                assert result["restart_required"]
+                names = {tool.name for tool in (await client.list_tools()).tools}
+                assert "write_security_config" not in names
+                assert "snap_and_analyze" not in names
+                assert "active" in _payload(await client.call_tool("microclaw_jobs"))
+                target.unlink()
+                assert _payload(await client.call_tool("write_security_config"))["restart_required"]
+
+    asyncio.run(run())

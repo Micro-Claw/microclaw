@@ -19,6 +19,12 @@ from microclaw.safety import ParsedSafetyConfig, SafetyConfigError
 
 PROPOSED_CONFIRM_FRAMES = 500
 PROPOSED_CONFIRM_DURATION_S = 1200
+SETUP_FIRST_MESSAGE = (
+    "Security bounds are not set. Before Microclaw can control hardware, we need to "
+    "record safe travel bounds for every stage and choose large-acquisition warning "
+    "thresholds. I can guide you through it; acquisition and hardware-write tools "
+    "stay unavailable until setup is complete and Microclaw is restarted."
+)
 RESTART_MESSAGE = (
     "Security bounds are saved. Restart Microclaw; it will next learn the essential "
     "details of your microscope before helping with your workflows. "
@@ -88,6 +94,13 @@ class SetupDraft:
             },
             "missing_thresholds": threshold_missing,
         }
+
+
+def initialize_setup_draft(ctrl, inventory, *, may_write):
+    draft = SetupDraft(inventory)
+    ctrl._microclaw_setup_draft = draft
+    ctrl._microclaw_setup_write_capability = SetupWriteCapability(enabled=may_write)
+    return draft
 
 
 def stage_axes(inventory: dict) -> list[dict]:
@@ -334,12 +347,21 @@ def _write_security_config(ctrl, capability: SetupWriteCapability):
                 "SETUP REFUSAL: The operator declined writing the security bounds; "
                 "no file was written."
             )
-        if target.exists():
+        capability.require_unused()
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            capability.consumed = True
+            return {
+                "error": f"SETUP REFUSAL: Security bounds appeared at {target}.",
+                "restart_required": True,
+                "message": "Restart Microclaw to load the existing file.",
+            }
+        except OSError as exc:
             raise SetupRefusal(
-                f"SETUP REFUSAL: Security bounds appeared at {target}; refusing to overwrite them."
-            )
-        os.replace(temporary, target)
-        temporary = None
+                f"SETUP REFUSAL: Could not publish security bounds at {target} with "
+                f"an atomic create-only hard link: {exc}"
+            ) from exc
     except (SafetyConfigError, OSError) as exc:
         raise SetupRefusal(
             "SETUP REFUSAL: The real security-config loader rejected the generated "

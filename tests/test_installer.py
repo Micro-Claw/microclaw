@@ -301,7 +301,10 @@ def test_installer_prepares_the_user_for_the_browser_key_gate(bat):
     launch = bat.index('"%MC_EXE%" --setup-write-security-config serve', key_notice)
     assert key_notice < launch
     assert "browser page" in bat
-    assert "will ask for the key" in bat
+    assert "Browser setup needs an Anthropic API key" in bat
+    assert "or a local model" in bat
+    assert "With only a Claude subscription, close this window" in bat
+    assert "reopen Claude Desktop and ask it to set up Microclaw" in bat
 
 
 def test_retired_terminal_setup_is_absent(bat):

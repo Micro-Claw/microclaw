@@ -906,9 +906,9 @@ def _system_blocks(*, setup_mode: bool = False, host: bool = False) -> list[dict
             "text": RIG_INTERVIEW_PROMPT.format(
                 topics="\n".join(f"  - {topic}" for topic in gaps),
                 save_guidance=(
-                    "To record answered topics, direct the user to `microclaw serve` "
-                    "to confirm each write using the exact topic name below as the rig key."
-                    if host else _RIG_INTERVIEW_SAVE_GUIDANCE
+                    _RIG_INTERVIEW_SAVE_GUIDANCE
+                    + (" The person approves each save in a card in Claude Desktop's Chat tab."
+                       if host else "")
                 ),
             ),
         })

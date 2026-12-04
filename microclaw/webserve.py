@@ -72,7 +72,7 @@ from microclaw.config import ConfigValidationResult, ParsedSafetyConfig
 from microclaw.controller import MicroscopeController
 from microclaw.rig_inventory import enumerate_rig
 from microclaw.setup_tools import (
-    SETUP_TOOL_REGISTRY, SETUP_TOOL_SCHEMAS, SetupDraft, SetupWriteCapability,
+    SETUP_FIRST_MESSAGE, SETUP_TOOL_REGISTRY, SETUP_TOOL_SCHEMAS, initialize_setup_draft,
 )
 from microclaw.safety import SafetyViolation
 from microclaw.session_startup import (
@@ -108,13 +108,6 @@ SETUP_TOOL_NAMES = frozenset({
     "set_proposed_acquisition_prompts", "review_security_config",
     "write_security_config",
 })
-SETUP_FIRST_MESSAGE = (
-    "Security bounds are not set. Before Microclaw can control hardware, we need to "
-    "record safe travel bounds for every stage and choose large-acquisition warning "
-    "thresholds. I can guide you through it; acquisition and hardware-write tools "
-    "stay unavailable until setup is complete and Microclaw is restarted."
-)
-
 # Loopback names. Anything else needs --allow-remote.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -559,11 +552,7 @@ class SetupSession(Session):
         )
         self.tool_registry = SETUP_TOOL_REGISTRY
         self.inventory = enumerate_rig(ctrl.core)
-        self.setup_draft = SetupDraft(self.inventory)
-        ctrl._microclaw_setup_draft = self.setup_draft
-        ctrl._microclaw_setup_write_capability = SetupWriteCapability(
-            enabled=may_write,
-        )
+        self.setup_draft = initialize_setup_draft(ctrl, self.inventory, may_write=may_write)
         self._initialize(args)
         content = SETUP_FIRST_MESSAGE
         if config_result.classification == "blocked":

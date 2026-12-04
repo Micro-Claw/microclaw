@@ -604,3 +604,30 @@ def test_the_seeded_first_message_is_a_shape_the_transcript_renders():
     from microclaw.webserve import SETUP_FIRST_MESSAGE
 
     assert isinstance(SETUP_FIRST_MESSAGE, str) and SETUP_FIRST_MESSAGE.strip()
+
+
+def test_writer_collision_at_atomic_publish_preserves_existing_bytes(monkeypatch, tmp_path):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "safety_config.yaml"
+    original = b"concurrent writer's bytes\r\n"
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    confirm = MagicMock(return_value=True)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+
+    def collide(publish):
+        def publish_after_competitor(source, destination):
+            confirm.assert_called_once()
+            target.write_bytes(original)
+            publish(source, destination)
+
+        return publish_after_competitor
+
+    monkeypatch.setattr(setup_tools.os, "link", collide(setup_tools.os.link))
+    monkeypatch.setattr(setup_tools.os, "replace", collide(setup_tools.os.replace))
+    result = setup_tools.write_security_config(ctrl, None)
+    assert target.read_bytes() == original
+    assert "SETUP REFUSAL" in result["error"]
+    assert result["restart_required"]
+    assert not list(tmp_path.glob(f".{target.name}.*.tmp"))
