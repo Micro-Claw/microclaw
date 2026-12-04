@@ -417,6 +417,9 @@ async def _serve(args, stdin, stdout):
         job.error = error
         if not setup and job.name not in {START_TOOL, "export_session_script"}:
             content = job.result if error is None else json.dumps({"error": str(error)})
+            if isinstance(content, list):
+                # Export reads the text result. Keep image data on the job for MCP replies.
+                content = [block for block in content if block["type"] != "image"]
             call_record.append((job.order, job.id, job.name, job.arguments, content))
         job.done = True
         finished[job.id] = job

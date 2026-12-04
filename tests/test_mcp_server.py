@@ -139,8 +139,11 @@ def state(ctrl, guard):
 def snap(ctrl, guard):
     print("python stdout noise", flush=True)
     subprocess.run([sys.executable, "-c", "print('child stdout noise')"], check=True)
-    return image_content({"mean_intensity": 0.0, "min_snr": 17.25},
-                         np.zeros((4, 4), dtype=np.uint8))
+    result = image_content({"mean_intensity": 0.0, "min_snr": 17.25},
+                           np.zeros((4, 4), dtype=np.uint8))
+    if case == "export-record":
+        result.append({"type": "text", "text": "additional snap detail"})
+    return result
 
 @tools.emits(tools.run_mda._microclaw_emitter)
 def slow_mda(ctrl, guard, settings=None):
@@ -185,6 +188,12 @@ def count_execute(name, *args, **kwargs):
         stream.write(name + "\n")
     if case == "export-dispatch-error" and name == "snap_and_analyze":
         raise RuntimeError("dispatch failed\nsecond line")
+    if case == "export-record" and name == "export_session_script":
+        snap_result = kwargs["records"][1]["content"][0]["content"]
+        assert snap_result == [
+            {"type": "text", "text": '{"mean_intensity": 0.0, "min_snr": 17.25}'},
+            {"type": "text", "text": "additional snap detail"},
+        ], [block["type"] for block in snap_result]
     return real_execute(name, *args, **kwargs)
 
 tools.execute_tool = count_execute
@@ -313,7 +322,7 @@ def test_startup_failures_allow_handshake(tmp_path, case, diagnostic, action, co
 def test_export_records_image_and_json_with_visible_job_ids(tmp_path):
     async def run():
         with anyio.fail_after(20):
-            async with _client(tmp_path) as client:
+            async with _client(tmp_path, "export-record") as client:
                 await client.initialize()
                 start = await client.call_tool("microclaw_start")
                 image = await client.call_tool("snap_and_analyze")

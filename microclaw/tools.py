@@ -2333,19 +2333,21 @@ def export_session_script(
                 f"({params['_tool_use_id']})"
             )
             continue
-        # MCP dispatch errors use a top-level error, even for calls with no
-        # emitter. Keep serve's existing precedence for tool-level markers.
-        if mcp_running_jobs is None or "error" not in params.result:
-            if fn is not None and getattr(fn, "_microclaw_emits_nothing", False):
-                body_lines.append("# No hardware-routine effect.")
-                continue
-            if renderer is None:
-                refuse(name, getattr(
-                    fn, "_microclaw_refusal_reason",
-                    "no standalone emitter has been implemented for this tool",
-                ), params["_tool_use_id"])
-                continue
-        # Skip a call with no recorded completion before it reaches its renderer.
+        if fn is not None and getattr(fn, "_microclaw_emits_nothing", False):
+            body_lines.append("# No hardware-routine effect.")
+            continue
+        if renderer is None:
+            refuse(name, getattr(
+                fn, "_microclaw_refusal_reason",
+                "no standalone emitter has been implemented for this tool",
+            ), params["_tool_use_id"])
+            continue
+        # Checked after the tool-level refusals so those keep their own wording,
+        # and before the renderer so a call that did not succeed can never be
+        # rendered as one that did. A call that completed *nothing* is skipped
+        # and the script carries on: doing nothing is the exact reproduction of
+        # a step that did nothing, and halting there would strand every later
+        # step that really ran.
         outcome = _recorded_outcome(params.result)
         if outcome is not None:
             completed, reason = outcome
