@@ -1,6 +1,6 @@
 # design/92 — MicroClaw as an MCP server
 
-**Status: plan, revised 2026-12-02 after a Codex review.** D3 (in-chat cards) and
+**Status: all six blocks done (92d, the last, PR #71, 2026-12-04); open rows are in design/70.** Plan revised 2026-12-02 after a Codex review. D3 (in-chat cards) and
 D4 (Stop as in serve) are operator decisions. Probe 2 ran on 2026-12-02 (see D3).
 In the Code tab, where the nonce reaches the model, confirmations are declined
 (operator decision, 2026-12-02).
@@ -336,16 +336,19 @@ serve.
   (`_acquisitions.jsonl`, the pending-acquisition record), and the confirmation
   audit. The server keeps all three. The diagnostics and the audit belong to
   92b (D4, D3), and the call record belongs to 92d.
-- **Export refuses over MCP until 92d** (operator decision, 2026-12-02).
-  `export_session_script` is still listed, but an MCP call returns a reason
-  naming `microclaw serve`. An export from an empty record would give the user
-  a script that leaves out the run. Serve's export is unchanged.
+- **Export refused over MCP until 92d** (operator decision, 2026-12-02), since
+  an export from an empty record would leave out the run. 92d removed the
+  refusal.
 - **Export in 92d.** It reads `records=` the way the agent loop builds them,
   and matches each `tool_use` to its `tool_result` by id
   (`agent.py:1490–1536`). The server writes one record per call, holding the
   call's **final** outcome: never a `running` snapshot, and never a `wait` as
   a call of its own. One process makes one record, so an export covers every
   conversation the process served, and the script header says so.
+  As built (92d): the record is in memory and holds text only (image blocks
+  are dropped; export reads the text). Export is an offline tool, so it runs
+  during an acquisition and covers finished calls only. Every finished result
+  carries `job_id`, which is what `tool_use_ids` takes.
 
 ## Blocks
 
@@ -432,7 +435,7 @@ never returns, and B6 passed on the same `None` without its check running
 
 Found and not fixed: R169–R174.
 
-**92d — export over MCP** is planned below, after 92e and 92f.
+**92d — export over MCP** is below, after 92e and 92f.
 
 **92c — install and update.** `microclaw-mcp.cmd`, Desktop registration (all
 three config locations) and Claude Code registration, removal, the extras in both
@@ -617,7 +620,7 @@ safer outcome.
   - `_startup`'s diagnostics
   - the live-mismatch messages
 
-  Each says what to do in Desktop. Export's redirect to serve stays until 92d.
+  Each says what to do in Desktop. Export's redirect to serve stays until 92d (which removed it).
   Replay the interview opening on a recorded payload before and after.
 - **Installer (R175).** With no safety config, neither route works until setup
   has run. So today's "You need an Anthropic API key" is true, and stays true
@@ -731,6 +734,21 @@ snap and a short timelapse over MCP, with the timelapse crossing at least one
 `microclaw_wait`. Then an exported script that runs standalone, with the same
 checks serve's export gates use. The acquisition is emitted and runs **once**.
 
+**Gate, demo machine, 2026-12-04: passed** (PR #71; pin `db6dc27`). Every
+phase passed on one trip with no gate fix. Measured:
+- Chat's 15-frame timelapse at 10 s ran 140.2 s with 10.0 s (±0.05) frame
+  spacing, longer than one 100 s dispatch wait, and saved 15 of 15 (M1, X2).
+- `during.py`, exported mid-run, named the running job by the id the server's
+  acquisition record carries (`tool_call_id`) and left the timelapse out (E1).
+  It differs from `session.py`, exported after the run, by exactly the
+  running-job line and the timelapse block (E2).
+- `session.py` run standalone: exit 0 in 142.1 s, one new dataset with 15
+  frames and 15 index entries, empty stderr (X1). The emitted timelapse writes
+  beside the script (`_HERE`), not to the recorded `save_dir`, so the gate put
+  the script in the data folder.
+- The chat replies (G1–G3) and the tool-permission answer were not sent back;
+  no limb depends on them.
+
 ## Run ledger
 
 | Block | Branch | Start | PR | Status |
@@ -740,6 +758,6 @@ checks serve's export gates use. The acquisition is emitted and runs **once**.
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
-| 92d | `design92/92d-export` | `b54de22` | #71 | implementation `db6dc27` (Codex, one revision) reviewed 2026-12-04; gate `design/92d-gate.md` pushed (pin `db6dc27`); started 2026-12-04; after 92f (operator, 2026-12-03): export over MCP; refuses until then |
+| 92d | `design92/92d-export` | `b54de22` | #71 | demo gate passed 2026-12-04 (one trip, pin `db6dc27`, no gate fix); implementation `db6dc27` (Codex, one revision) reviewed 2026-12-04; after 92f (operator, 2026-12-03) |
 | 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | demo gate passed 2026-12-04 (one trip, pin `c04cbbd`, no gate fix); R168 closed (first start ~5 s); R172 n+1 |
 | 92f | `design92/92f-desktop-setup` | `46200f1` | #70 | **demo gate round 2 PASSED 2026-12-04** (pin `faae9f1`, one trip, no gate fix); R175, R178 closed; R179, R180 n+1; R182 opened; round 2 implementation `faae9f1` (Codex, bundled CLI 0.171.0-alpha) reviewed 2026-12-04, gate round 2 pushed (pin `faae9f1`); demo gate round 1 FAILED 2026-12-04 (pin `a48acf5`): write redirected into Desktop's package (R178), probed the same day; round 2 fixes R178; R178–R181 opened; implementation `a48acf5` reviewed 2026-12-04 (one revision); gate `design/92f-gate.md` pushed; planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |

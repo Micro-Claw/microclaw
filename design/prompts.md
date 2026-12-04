@@ -12207,3 +12207,30 @@ not tell a fixed write from a lucky one.
 **Counts.** Two rounds, round 2 one trip. R175, R178 closed; R179 seen in
 both tabs; R180 n=2; R181 not re-measured (approvals were asked within a
 minute); R182 opened from G7's card text.
+
+## design/92 block 92d — export over MCP (PR #71)
+
+**A scope argument is not a host flag.** The runner threaded one internal
+keyword (`mcp_running_jobs`) into the exporter for the header, then also used
+"is it set" to reorder the exporter's refusal checks for MCP records only. The
+same record would then export differently depending on which host made it.
+Review sent it back: a failed call is treated the same in serve and MCP.
+
+**Ask what a record keeps alive.** The first record held each call's raw
+result, image blocks included, for the life of a Desktop process the user
+never restarts. The exporter reads only the text block, so the images were
+pure cost. When a record outlives its use, keep only what its reader reads.
+
+**Write the gate's checks against the dependency, and the selftest finds
+them.** The selftest builds both scripts with the real exporter. It caught two
+gate assumptions before the trip: the emitted timelapse writes beside the
+script (`_HERE`), not to the recorded `save_dir`, and it spells
+`'num_time_points': 15`. Both checks had been written from memory.
+
+**The full baseline that ran beside the runner was void.** It reported 163
+failures in the export tests, because the runner was editing `tools.py` mid-run.
+The same files had passed 333 of 333 just before. Do not start a baseline in a
+worktree a runner is about to edit; run it first, or in its own checkout.
+
+**Counts.** One revision, one trip, no gate fix, 5 of 5 limbs. Full suite at
+`db6dc27`: 6089 passed, 108 skipped. No register row opened or closed.
