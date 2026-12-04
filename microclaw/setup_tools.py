@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any
 
@@ -19,6 +20,12 @@ from microclaw.safety import ParsedSafetyConfig, SafetyConfigError
 
 PROPOSED_CONFIRM_FRAMES = 500
 PROPOSED_CONFIRM_DURATION_S = 1200
+SETUP_FIRST_MESSAGE = (
+    "Security bounds are not set. Before Microclaw can control hardware, we need to "
+    "record safe travel bounds for every stage and choose large-acquisition warning "
+    "thresholds. I can guide you through it; acquisition and hardware-write tools "
+    "stay unavailable until setup is complete and Microclaw is restarted."
+)
 RESTART_MESSAGE = (
     "Security bounds are saved. Restart Microclaw; it will next learn the essential "
     "details of your microscope before helping with your workflows. "
@@ -88,6 +95,13 @@ class SetupDraft:
             },
             "missing_thresholds": threshold_missing,
         }
+
+
+def initialize_setup_draft(ctrl, inventory, *, may_write):
+    draft = SetupDraft(inventory)
+    ctrl._microclaw_setup_draft = draft
+    ctrl._microclaw_setup_write_capability = SetupWriteCapability(enabled=may_write)
+    return draft
 
 
 def stage_axes(inventory: dict) -> list[dict]:
@@ -305,51 +319,104 @@ def write_security_config(ctrl, guard):
 def _write_security_config(ctrl, capability: SetupWriteCapability):
     draft = _state(ctrl)
     document = _schema_3_document(draft)
-    target = paths.default_safety_config().resolve()
-    rendered = yaml.safe_dump(document, sort_keys=False)
+    config_path = paths.default_safety_config()
+    parent = config_path.parent.resolve()
+    target = parent / config_path.name
 
     if target.exists():
         raise SetupRefusal(
             f"SETUP REFUSAL: Security bounds already exist at {target}; refusing to overwrite them."
         )
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Path | None = None
+    redirect_refusal = (
+        "SETUP REFUSAL: Windows redirected the security bounds folder into Claude Desktop's "
+        "package cache. Rerun install.bat, which creates %APPDATA%\\microclaw outside Claude Desktop."
+    )
+    if parent.exists() and paths.is_package_local_cache(parent):
+        raise SetupRefusal(redirect_refusal)
+
+    rendered = yaml.safe_dump(document, sort_keys=False)
+    contents = rendered.encode("utf-8")
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=target.parent,
-            prefix=f".{target.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            handle.write(rendered)
-            temporary = Path(handle.name)
-        parsed = ParsedSafetyConfig.from_yaml(str(temporary))
-        loaded = yaml.safe_load(temporary.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict) or loaded.get("reviewed") is not True:
-            raise SafetyConfigError(f"{temporary}: reviewed: must be true")
-        if not tools.CONFIRM_FN(
-            f"Write these reviewed security bounds to {target}?\n\n{rendered}",
-            kind="setup-security-config",
-        ):
-            raise SetupRefusal(
-                "SETUP REFUSAL: The operator declined writing the security bounds; "
-                "no file was written."
-            )
-        if target.exists():
-            raise SetupRefusal(
-                f"SETUP REFUSAL: Security bounds appeared at {target}; refusing to overwrite them."
-            )
-        os.replace(temporary, target)
-        temporary = None
+        with tempfile.TemporaryDirectory() as scratch:
+            validation = Path(scratch) / target.name
+            validation.write_bytes(contents)
+            parsed = ParsedSafetyConfig.from_yaml(str(validation))
+            loaded = yaml.safe_load(contents)
+            if not isinstance(loaded, dict) or loaded.get("reviewed") is not True:
+                raise SafetyConfigError(f"{validation}: reviewed: must be true")
     except (SafetyConfigError, OSError) as exc:
         raise SetupRefusal(
             "SETUP REFUSAL: The real security-config loader rejected the generated "
             f"document; no file was written at {target}: {exc}"
         ) from exc
+
+    if not tools.CONFIRM_FN(
+        f"Write these reviewed security bounds to {target}?\n\n{rendered}",
+        kind="setup-security-config",
+    ):
+        raise SetupRefusal(
+            "SETUP REFUSAL: The operator declined writing the security bounds; "
+            "no file was written."
+        )
+    capability.require_unused()
+
+    temporary: Path | None = None
+    published = False
+    try:
+        created = False
+        if not parent.is_dir():
+            try:
+                parent.mkdir(parents=True)
+                created = True
+            except FileExistsError:
+                if not parent.is_dir():
+                    raise
+        parent = config_path.parent.resolve()
+        if paths.is_package_local_cache(parent):
+            if created:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass  # Leave a folder that another process populated or has open.
+            raise SetupRefusal(redirect_refusal)
+        target = parent / config_path.name
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=parent,
+            prefix=f".{target.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(contents)
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            capability.consumed = True
+            return {
+                "error": f"SETUP REFUSAL: Security bounds appeared at {target}.",
+                "restart_required": True,
+                "message": "Restart Microclaw to load the existing file.",
+            }
+        except OSError as exc:
+            raise SetupRefusal(
+                f"SETUP REFUSAL: Could not publish security bounds at {target} with "
+                f"an atomic create-only hard link: {exc}"
+            ) from exc
+        capability.consumed = True
+        published = True
+    except OSError as exc:
+        raise SetupRefusal(
+            f"SETUP REFUSAL: Could not prepare the security bounds file at {target}: {exc}"
+        ) from exc
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                if not published:
+                    raise
+                print(f"[microclaw] Could not remove setup temporary file {temporary}",
+                      file=sys.stderr)
 
-    capability.consumed = True
     return {
         "restart_required": True,
         "path": str(target),

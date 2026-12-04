@@ -92,8 +92,10 @@ goto :installed_done
 :bridge_ready
 echo.
 echo   The Micro-Manager bridge answered.
-echo   You need an Anthropic API key from console.anthropic.com. The browser page
-echo   will ask for the key and can store it securely on this machine.
+echo   Browser setup needs an Anthropic API key from console.anthropic.com
+echo   or a local model. The browser page can store the key on this machine.
+echo   With only a Claude subscription, close this window, then quit and
+echo   reopen Claude Desktop and ask it to set up Microclaw in Chat.
 echo.
 echo   Starting restricted browser setup...
 echo.
@@ -107,8 +109,11 @@ rem what makes the read-only promise printed above true.
 "%MC_EXE%" %MC_SETUP_ARGS% serve
 if not errorlevel 1 goto :installed_done
 echo.
-echo   Browser setup did not finish, but Microclaw is installed. Resolve
-echo   the message above and retry with:
+echo   Browser setup did not finish, but Microclaw is installed.
+echo   With only a Claude subscription, close this window, then quit and
+echo   reopen Claude Desktop and ask it to set up Microclaw in Chat.
+echo   To retry browser setup with an API key or a local model, resolve the
+echo   message above and run:
 echo     "%MC_EXE%" --setup-write-security-config serve
 echo.
 :installed_done
@@ -205,6 +210,22 @@ rem ---------------------------------------------------------------------
 :migrate_layout
 echo   [3/8] Preparing the managed two-slot layout...
 if not exist "%MC_HOME%" mkdir "%MC_HOME%"
+rem Prepare roaming config outside Claude Desktop and recover redirected files.
+if not exist "%APPDATA%\microclaw" mkdir "%APPDATA%\microclaw"
+powershell -NoProfile -Command ^
+    "$dest = Join-Path $env:APPDATA 'microclaw';" ^
+    "Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'Claude_*' -Directory -ErrorAction SilentlyContinue | ForEach-Object {" ^
+    "    $source = Join-Path $_.FullName 'LocalCache\Roaming\microclaw';" ^
+    "    if (Test-Path -LiteralPath $source -PathType Container) {" ^
+    "        Get-ChildItem -LiteralPath $source -File -Force | ForEach-Object {" ^
+    "            $file = $_.FullName; $target = Join-Path $dest $_.Name;" ^
+    "            try { [IO.File]::Move($file, $target); Write-Host ('  Moved ' + $file + ' to ' + $target) }" ^
+    "            catch { Write-Warning ('Left ' + $file + ' in place. ' + $_.Exception.Message) }" ^
+    "        };" ^
+    "        try { [IO.Directory]::Delete($source) } catch {}" ^
+    "    }" ^
+    "}"
+
 if exist "%MC_HOME%\env" if not exist "%MC_HOME%\env-a" (
     echo   Migrating only %MC_HOME%\env to %MC_HOME%\env-a.
     move "%MC_HOME%\env" "%MC_HOME%\env-a" >nul

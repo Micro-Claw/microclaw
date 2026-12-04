@@ -303,6 +303,58 @@ def test_writer_decline_preserves_draft_and_writes_nothing(monkeypatch, tmp_path
     assert ctrl._microclaw_setup_write_capability.consumed is False
 
 
+@pytest.mark.parametrize("approved", [False, True], ids=["decline", "approve"])
+def test_writer_leaves_missing_target_untouched_until_approval(
+    monkeypatch, tmp_path, approved,
+):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "microclaw" / "safety_config.yaml"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(setup_tools.tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+
+    def confirm(*args, **kwargs):
+        assert not target.parent.exists()
+        assert not list(scratch.iterdir())
+        return approved
+
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+    if approved:
+        assert setup_tools.write_security_config(ctrl, None)["path"] == str(target.resolve())
+        assert list(target.parent.iterdir()) == [target]
+    else:
+        with pytest.raises(setup_tools.SetupRefusal, match="operator declined"):
+            setup_tools.write_security_config(ctrl, None)
+        assert not target.parent.exists()
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-parent", "existing-parent"])
+def test_writer_refuses_package_localcache(monkeypatch, tmp_path, existing):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    roaming = tmp_path / "Packages" / "X" / "LocalCache" / "Roaming"
+    roaming.mkdir(parents=True)
+    target = roaming / "microclaw" / "safety_config.yaml"
+    if existing:
+        target.parent.mkdir()
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    confirm = MagicMock(return_value=True)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+
+    with pytest.raises(setup_tools.SetupRefusal, match=r"redirected.*install\.bat"):
+        setup_tools.write_security_config(ctrl, None)
+    assert confirm.call_count == (0 if existing else 1)
+    assert target.parent.exists() == existing
+    assert list(roaming.rglob("*")) == ([target.parent] if existing else [])
+    assert not ctrl._microclaw_setup_write_capability.consumed
+
+
 def test_setup_write_is_in_flight_for_the_whole_write_path(monkeypatch):
     ctrl = types.SimpleNamespace(
         _microclaw_setup_write_capability=setup_tools.SetupWriteCapability(True)
@@ -604,3 +656,67 @@ def test_the_seeded_first_message_is_a_shape_the_transcript_renders():
     from microclaw.webserve import SETUP_FIRST_MESSAGE
 
     assert isinstance(SETUP_FIRST_MESSAGE, str) and SETUP_FIRST_MESSAGE.strip()
+
+
+def test_writer_collision_at_atomic_publish_preserves_existing_bytes(monkeypatch, tmp_path):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "safety_config.yaml"
+    original = b"concurrent writer's bytes\r\n"
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    confirm = MagicMock(return_value=True)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+
+    def collide(publish):
+        def publish_after_competitor(source, destination):
+            confirm.assert_called_once()
+            target.write_bytes(original)
+            publish(source, destination)
+
+        return publish_after_competitor
+
+    monkeypatch.setattr(setup_tools.os, "link", collide(setup_tools.os.link))
+    monkeypatch.setattr(setup_tools.os, "replace", collide(setup_tools.os.replace))
+    result = setup_tools.write_security_config(ctrl, None)
+    assert target.read_bytes() == original
+    assert "SETUP REFUSAL" in result["error"]
+    assert result["restart_required"]
+    assert not list(tmp_path.glob(f".{target.name}.*.tmp"))
+
+
+def test_writer_succeeds_when_published_temporary_cannot_be_removed(
+    monkeypatch, tmp_path, capsys,
+):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    capability = setup_tools.SetupWriteCapability(True)
+    ctrl._microclaw_setup_write_capability = capability
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "safety_config.yaml"
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", MagicMock(return_value=True))
+    rendered = setup_tools.review_security_config(ctrl, None)["rendered_yaml"]
+    unlink = type(target).unlink
+
+    def unlink_locked_temporary(path, *args, **kwargs):
+        if path.parent == target.parent and path.name.startswith(f".{target.name}."):
+            assert target.exists()
+            raise PermissionError("temporary file is still open")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(target), "unlink", unlink_locked_temporary)
+        result = setup_tools.write_security_config(ctrl, None)
+
+    assert result == {
+        "restart_required": True,
+        "path": str(target.resolve()),
+        "message": setup_tools.RESTART_MESSAGE,
+        "reviewed": True,
+        "declared_stage_ranges": 1,
+    }
+    leftover, = tmp_path.glob(f".{target.name}.*.tmp")
+    assert target.read_bytes() == leftover.read_bytes()
+    assert target.read_text(encoding="utf-8") == rendered
+    assert capability.consumed
+    assert str(leftover) in capsys.readouterr().err

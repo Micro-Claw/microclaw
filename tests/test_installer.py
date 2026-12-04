@@ -287,6 +287,21 @@ def test_installer_relies_on_bare_check_config_failure_to_protect_bounds(bat):
     assert check < refusal < preserve
 
 
+def test_installer_prepares_roaming_config_before_checking_for_bounds(bat):
+    before_check = bat.split(r'if exist "%APPDATA%\microclaw\safety_config.yaml"', 1)[0]
+    assert "call :migrate_layout" in before_check
+    prep = bat.split("\n:migrate_layout\n", 1)[1].split(r'if exist "%MC_HOME%\env"', 1)[0]
+    mkdir = r'if not exist "%APPDATA%\microclaw" mkdir "%APPDATA%\microclaw"'
+    assert mkdir in prep
+    migration = prep.split(mkdir, 1)[1]
+    assert "-Filter 'Claude_*'" in migration
+    assert r"LocalCache\Roaming\microclaw" in migration
+    assert "[IO.File]::Move(" in migration  # The two-argument overload refuses collisions.
+    assert "[IO.Directory]::Delete($source)" in migration  # Nonrecursive.
+    assert "||" not in migration
+    assert "exit /b" not in migration
+
+
 def test_setup_authority_is_one_time_and_never_in_the_shortcut(bat):
     assert '"%MC_EXE%" --setup-write-security-config serve' in bat
     shortcut_call = re.search(r"^:finish$(.*?)(?=^:\w+)", bat, re.M | re.S).group(1)
@@ -301,7 +316,10 @@ def test_installer_prepares_the_user_for_the_browser_key_gate(bat):
     launch = bat.index('"%MC_EXE%" --setup-write-security-config serve', key_notice)
     assert key_notice < launch
     assert "browser page" in bat
-    assert "will ask for the key" in bat
+    assert "Browser setup needs an Anthropic API key" in bat
+    assert "or a local model" in bat
+    assert "With only a Claude subscription, close this window" in bat
+    assert "reopen Claude Desktop and ask it to set up Microclaw" in bat
 
 
 def test_retired_terminal_setup_is_absent(bat):

@@ -26,6 +26,11 @@ from microclaw.mcp_cards import (
 from microclaw.paths import default_safety_config, user_data_dir
 
 START_TOOL = "microclaw_start"
+DESKTOP_RESTART = "To continue, quit Claude Desktop fully and open it again."
+SETUP_RESTART = {
+    "restart_required": True,
+    "message": f"The security config is present. {DESKTOP_RESTART}",
+}
 INSTRUCTIONS = (
     "Call microclaw_start first in each conversation to get MicroClaw's operating "
     "guidance and current microscope state. Call it again to refresh that context."
@@ -69,30 +74,68 @@ def _needs_bridge(name, arguments):
     return name not in OFFLINE_TOOLS
 
 
+def _config_stamp(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _config_appeared(setup):
+    config, baseline = setup
+    current = _config_stamp(config.path)
+    return current is not None and current != baseline
+
+
 def _startup(args):
     from microclaw.authorization import RigAuthorizationError
     from microclaw.session_startup import (
-        MicroManagerConnectionError, classify_safety_config, connect_live_rig,
-        restricted_setup_diagnostic,
+        CONNECTION_DIAGNOSTIC, MicroManagerConnectionError, MicroscopeController,
+        classify_safety_config, connect_live_rig,
     )
+    from microclaw.setup_tools import enumerate_rig, initialize_setup_draft
 
-    restart = "Then restart the MCP server."
-    setup = f"Run `microclaw serve` once to set this machine up. {restart}"
+    restart = "Then quit Claude Desktop fully and open it again."
     try:
+        default = args.safety_config is None
+        original = _config_stamp(default_safety_config()) if default else None
         result = classify_safety_config(args)
-    except Exception as exc:
-        return None, f"Could not validate the safety config: {exc}\n{setup}"
-    if not result.can_start_live_validation:
-        diagnostic = restricted_setup_diagnostic(result)
-        return None, f"`microclaw serve` startup diagnostic:\n{diagnostic}\n{setup}"
-    try:
-        return connect_live_rig(args.port, result.parsed), None
+        if result.can_start_live_validation:
+            return connect_live_rig(args.port, result.parsed), None, None
+        if default and result.classification in {"missing", "blocked"}:
+            ctrl = MicroscopeController(port=args.port, guard=None)
+            if not ctrl.is_connected():
+                raise MicroManagerConnectionError(CONNECTION_DIAGNOSTIC)
+            initialize_setup_draft(
+                ctrl, enumerate_rig(ctrl.core), may_write=result.classification == "missing",
+            )
+            # A blocked file already present at launch permits read-only setup.
+            # A new or repaired file requires a fresh startup and validation.
+            baseline = original if result.classification == "blocked" else None
+            return (ctrl, None), None, (result, baseline)
+        problem = (f"No safety config at {result.path}."
+                   if result.classification == "missing" else
+                   f"The safety config at {result.path} is invalid or unreviewed.")
+        diagnostic = (
+            f"{problem} Repair the file or correct the --safety-config path in the "
+            "Claude Desktop launcher. To set up the default config in Chat, remove "
+            f"--safety-config. {restart}"
+        )
     except MicroManagerConnectionError as exc:
-        return None, f"{exc}\nStart Micro-Manager and enable its ZMQ server. {restart}"
+        diagnostic = f"{exc}\nStart Micro-Manager and enable its ZMQ server. {restart}"
     except RigAuthorizationError as exc:
-        return None, f"{exc}\nReview the rig and its security bounds in `microclaw serve`. {restart}"
+        diagnostic = (
+            f"{exc}\nReview the rig and its security bounds. Repair the config to match "
+            "the live rig, or move the default file aside to run setup again in Chat. "
+            f"{restart}"
+        )
     except Exception as exc:
-        return None, f"Could not validate the live rig: {exc}\nCheck the Micro-Manager connection and rig configuration. {restart}"
+        diagnostic = (
+            f"Could not validate the safety config or connect to the live rig: {exc}\n"
+            f"Check the config and the Micro-Manager connection. {restart}"
+        )
+    return None, diagnostic, None
 
 
 def _content(result):
@@ -265,6 +308,7 @@ class _Job:
 
 async def _serve(args, stdin, stdout):
     from microclaw import agent, tools
+    from microclaw.setup_tools import SETUP_FIRST_MESSAGE, SETUP_TOOL_REGISTRY, SETUP_TOOL_SCHEMAS
     from microclaw.tools_schema import TOOLS
 
     loop = asyncio.get_running_loop()
@@ -285,13 +329,23 @@ async def _serve(args, stdin, stdout):
     acquisition_audit = AuditLog(directory / f"{stem}_microclaw_acquisitions.jsonl")
     finished = {}
 
+    normal_tools = tuple(schema["name"] for schema in TOOLS)
+    setup_tools = tuple(schema["name"] for schema in SETUP_TOOL_SCHEMAS)
     schemas = {
         schema["name"]: types.Tool(
             name=schema["name"], description=schema["description"],
             inputSchema=schema["input_schema"],
         )
-        for schema in TOOLS
+        for schema in [*TOOLS, *SETUP_TOOL_SCHEMAS]
     }
+    def retire_setup(ctrl, setup):
+        capability = ctrl._microclaw_setup_write_capability
+        if _config_appeared(setup):
+            capability.consumed = True
+        if capability.consumed and not active:
+            ctrl._microclaw_setup_draft = None
+        return capability.consumed
+
     start_tool = _mcp_tool(START_TOOL, INSTRUCTIONS)
     lifecycle = [
         _mcp_tool("microclaw_wait", "Wait for a job. If it needs approval, the person answers in the card.",
@@ -329,7 +383,10 @@ async def _serve(args, stdin, stdout):
             if job.cancel.is_set():
                 decision = "declined:stopped"
             elif not job.ui:
-                decision = f"declined: This host cannot show a MicroClaw confirmation ({identity}). Use `microclaw serve`."
+                decision = (
+                    f"declined: This host cannot show a MicroClaw confirmation ({identity}). "
+                    "Use Claude Desktop's Chat tab, or use `microclaw serve`."
+                )
             else:
                 job.card = card
                 decision = None
@@ -352,10 +409,13 @@ async def _serve(args, stdin, stdout):
         nonlocal cached_state
         if job.name in {START_TOOL, "get_system_state"} and error is None:
             cached_state = result
+        active.pop(job.id)
+        rig, _, setup = startup.result()
+        if setup and rig[0]._microclaw_setup_write_capability.consumed:
+            rig[0]._microclaw_setup_draft = None
         job.result = result
         job.error = error
         job.done = True
-        active.pop(job.id)
         finished[job.id] = job
         if len(finished) > FINISHED_JOB_LIMIT:
             del finished[next(iter(finished))]
@@ -368,10 +428,30 @@ async def _serve(args, stdin, stdout):
             job.disclosures.append(event)
         job.changed.set()
 
-    def execute(job, rig):
+    def execute(job, rig, setup=None):
         worker_context.job = job
         result, error = None, None
         try:
+            if setup:
+                ctrl, guard = rig
+                capability = ctrl._microclaw_setup_write_capability
+                if capability.consumed or _config_appeared(setup):
+                    capability.consumed = True
+                    result = json.dumps(SETUP_RESTART)
+                    return
+                result = tools.execute_tool(
+                    job.name, job.arguments, ctrl, guard,
+                    registry=SETUP_TOOL_REGISTRY, setup_mode=True, cancel=job.cancel,
+                )
+                if job.name == "write_security_config":
+                    payload = json.loads(result)
+                    if payload.get("restart_required") and "error" not in payload:
+                        payload["message"] = f"Security bounds are saved. {DESKTOP_RESTART}"
+                    elif capability.consumed or _config_appeared(setup):
+                        capability.consumed = True
+                        payload.update(SETUP_RESTART)
+                    result = json.dumps(payload)
+                return
             result = tools.execute_tool(
                 "get_system_state" if job.name == START_TOOL else job.name,
                 job.arguments, *(rig if job.bridge else (None, rig[1])),
@@ -391,10 +471,10 @@ async def _serve(args, stdin, stdout):
     startup = loop.create_future()
 
     def bridge_worker():
-        rig, diagnostic = _startup(args)
-        loop.call_soon_threadsafe(startup.set_result, (rig, diagnostic))
+        rig, diagnostic, setup = _startup(args)
+        loop.call_soon_threadsafe(startup.set_result, (rig, diagnostic, setup))
         while (job := work.get()) is not None:
-            execute(job, rig)
+            execute(job, rig, setup)
 
     thread = threading.Thread(target=bridge_worker, name="microclaw-mcp-bridge")
     tools.CONFIRM_FN = confirm
@@ -490,17 +570,35 @@ async def _serve(args, stdin, stdout):
                 stop(job)
             return await wait(ctx, job, show_card=not stopping, stopping=stopping)
 
-        rig, diagnostic = await asyncio.shield(startup)
+        rig, diagnostic, setup = await asyncio.shield(startup)
         if diagnostic:
             if name == START_TOOL:
                 return _result(diagnostic)
             raise ValueError(f"{name} is unavailable. Call {START_TOOL} for the startup diagnostic.")
-        if name != START_TOOL and name not in schemas:
+        if setup:
+            if retire_setup(rig[0], setup):
+                return _result(SETUP_RESTART)
+            config, _ = setup
+            if name == START_TOOL:
+                blocks = agent._system_blocks(setup_mode=True, host=True)
+                first = SETUP_FIRST_MESSAGE
+                if config.classification == "blocked":
+                    first += (
+                        f"\n\nAn existing security config at {config.path} is invalid or "
+                        "unreviewed. Setup cannot overwrite or delete it. Move it aside or "
+                        f"repair it deliberately. {DESKTOP_RESTART}"
+                    )
+                return _result("\n\n".join([*(block["text"] for block in blocks), first]))
+            if name == "write_security_config" and not rig[0]._microclaw_setup_write_capability.enabled:
+                return _result({"error": "SETUP REFUSAL: The existing security config "
+                                         "must be moved aside or repaired deliberately. "
+                                         + DESKTOP_RESTART})
+        if not setup and name != START_TOOL and name not in normal_tools:
             raise ValueError(f"Unknown tool {name!r}.")
-        if name == "export_session_script":
+        if not setup and name == "export_session_script":
             return _result({"error": EXPORT_REFUSED})
         bridge_job = next((job for job in active.values() if job.bridge), None)
-        bridge = _needs_bridge(name, arguments)
+        bridge = bool(setup) or _needs_bridge(name, arguments)
         if bridge_job and bridge:
             if name == START_TOOL:
                 return _result(onboarding(cached_state))
@@ -519,8 +617,15 @@ async def _serve(args, stdin, stdout):
         return await wait(ctx, job)
 
     async def list_tools(_ctx, _params):
-        rig, _ = await asyncio.shield(startup)
-        return types.ListToolsResult(tools=[start_tool, *(schemas.values() if rig else ()),
+        rig, _, setup = await asyncio.shield(startup)
+        names = normal_tools if rig else ()
+        if setup:
+            ctrl, _ = rig
+            retired = retire_setup(ctrl, setup)
+            names = setup_tools
+            if retired or not ctrl._microclaw_setup_write_capability.enabled:
+                names = [name for name in names if name != "write_security_config"]
+        return types.ListToolsResult(tools=[start_tool, *(schemas[name] for name in names),
                                            *(lifecycle if rig else lifecycle[3:])])
 
     async def call_tool(ctx, params):

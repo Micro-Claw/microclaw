@@ -12178,3 +12178,32 @@ import profile carried the attribution instead: `microclaw.agent` is 2.1 s of a
 
 **Counts.** One trip, every phase passed, no gate fix. R168 closed; R172 seen a
 third time; R177 opened from the PR's Windows CI.
+
+## design/92 block 92f — setup through Claude Desktop (R175, R178; PR #70)
+
+**A packaged host can silently move your writes, and the card shows it.**
+Round 1's approved write landed in `%LOCALAPPDATA%\Packages\Claude_*\LocalCache`,
+because Desktop's package redirects a folder that is new to it. The card named
+the package path, since the write `resolve()`s its target, and nobody read it
+as a defect until K1 looked at the real path. When a product writes on behalf
+of a process it does not own, check the destination from a process outside it.
+
+**The state that caused it was left by the declined attempt.** The Code-tab
+write ran `mkdir` before its card, so the redirected folder existed before any
+approval. Anything that leaves state before a confirmation outlives a "no".
+Round 2 moved folder creation to the installer and made the write create
+nothing before the card.
+
+**Probe before the second round.** A one-minute redirect probe (three cases,
+inside and outside the package) told round 2 exactly what to change: the
+installer creates the folder from outside. Round 2 then passed in one trip
+with no gate fix.
+
+**Score both directions of a fix.** Round 2's refused phase removed the
+folder and approved a write that had to refuse and leave nothing (F1, F2).
+That made round 1's failure into a control: without it, a K1/K2 pass could
+not tell a fixed write from a lucky one.
+
+**Counts.** Two rounds, round 2 one trip. R175, R178 closed; R179 seen in
+both tabs; R180 n=2; R181 not re-measured (approvals were asked within a
+minute); R182 opened from G7's card text.

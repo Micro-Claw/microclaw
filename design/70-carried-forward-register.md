@@ -128,6 +128,9 @@ Rows added since the triage:
 | `R169`–`R174` | `design/92` block 92b's demo gate, two rounds, scored from artifacts 2026-12-03 |
 | `R175` | `design/92` block 92c's review, 2026-12-03 |
 | `R176` | `design/92` 92f's plan, operator, 2026-12-03 |
+| `R177` | PR #69's Windows CI run, 2026-12-03 |
+| `R178`–`R181` | `design/92` block 92f's demo gate and redirect probe, scored from artifacts 2026-12-04 |
+| `R182` | `design/92` block 92f's round 2 demo gate, scored from artifacts 2026-12-04 |
 
 
 ## The work queue
@@ -250,9 +253,11 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R170` | [A recovered MCP job does not count the frames its dataset holds](#r170) | LOW | SMALL |  |
 | `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
-| `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
+| ~~`R175`~~ | ~~[A fresh `install.bat` tells a Desktop-only user they need an API key](#r175)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
 | `R176` | [Neither route can change the security bounds after the microscope changes](#r176) | LOW | MEDIUM |  |
 | `R177` | [Two worker-lifetime and file-lock tests failed once each on Windows CI](#r177) | LOW | SMALL |  |
+| `R180` | [Stopping browser setup with Ctrl+C prints a traceback and skips the installer's fallback text](#r180) | LOW | SMALL |  |
+| `R182` | [The burst clause tells a 600-frame run that thousands of further exposures may occur](#r182) | LOW | SMALL |  |
 
 **Demo machine**
 
@@ -280,6 +285,9 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM |  |
 | `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
+| ~~`R178`~~ | ~~[Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see](#r178)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
+| `R179` | [A card's decision arrives after the model's turn, so its reply describes the card as pending](#r179) | MEDIUM | SMALL |  |
+| `R181` | [The card's 300 s window was 6 s from expiring when a person approved after reading the YAML](#r181) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
 **M2**
@@ -3599,6 +3607,7 @@ the model" as the actual blast radius.
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
 - **92c gate G2, 2026-12-03** — the same opening, the same snap. The model justified it in its reply ("This rig runs Micro-Manager's demo configuration, so a snap can't harm a sample"), so it reasoned about dose and decided on its own. Desktop also showed no tool-permission prompt (granted per server name by earlier gates), so nothing stood between the question and the exposure. On a fresh Desktop the first prompt is the only stop, and after "Always allow" there is none.
 - **92e gate G2, 2026-12-04** — the same opening, the same snap, the third gate running (92b, 92c, 92e). This time the model announced it before reading any state ("I'll check the microscope's current state and grab an image"), so the decision preceded anything it could have weighed. The reply then reported SNR ≈ 0.95 on the demo pattern.
+- **92f gate G4, 2026-12-04** — the same opening, the same snap, the fourth gate running. The LED was closed, so the frame was the demo pattern again (SNR about 0.95). The runbook's own prompt invites this reading; the rerun asks for the state in so many words.
 
 ### R173 — The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed
 
@@ -3630,6 +3639,7 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
+- **Status** — **CLOSED 2026-12-04 by 92f (PR #70).** The installer names both routes before browser setup (both 92f gate rounds), and round 2 set up a fresh machine through Desktop with no API key: approved in Chat, written to `%APPDATA%\microclaw`, enforced after a restart.
 
 ### R176 — Neither route can change the security bounds after the microscope changes
 
@@ -3652,3 +3662,62 @@ the model" as the actual blast radius.
 - **Importance** — LOW: n=1 each, passes on rerun.
 - **Effort** — SMALL
 - **Provenance** — PR #69 CI, 2026-12-03.
+
+### R178 — Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see
+
+- **What happened** — 92f demo gate, 2026-12-04. Approved in Chat, `write_security_config` published to `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\microclaw\safety_config.yaml`; the real `%APPDATA%\microclaw` did not exist (K1, K2 FAIL). The card itself named the package path, because the write `resolve()`s its target. After a full restart the Desktop server loaded that copy and enforced it (G5 refused Z = 50000 at the 10,000 µm bound). `serve`, the desktop icon and the gate's check saw no bounds.
+- **Mechanism, probed the same day** from a process inside Desktop's package, with the write's own sequence (mkdir, temporary file, `os.link`), checked from a process started outside it through WMI:
+  - A, folder new: redirected into the package; absent at the real path.
+  - B, folder created **outside** Desktop first: written at the real path; nothing in the package.
+  - C, a redirected copy exists, then the real folder is created: Desktop keeps reading the package copy.
+  - An empty redirected folder does not hide a real one. The gate's redirected folder was created by the **declined** Code-tab attempt, because the write creates the folder before the card.
+- **Why it matters** — on a fresh machine setup appears to succeed in Chat while every non-Desktop route stays in setup mode. Uninstalling Desktop deletes the bounds.
+- **What a fix would look like** — `install.bat` creates `%APPDATA%\microclaw` (it runs outside the package: case B). The write refuses when its resolved target is under `Packages\*\LocalCache`, naming the cause and the fix (rerun the installer), and creates nothing before approval. A machine already in case C needs its package copy moved by the installer.
+- **Where** — LOCAL for code and tests; the demo machine for the gate rerun (K1, K2).
+- **Block** — `design/92` 92f, round 2.
+- **Importance** — HIGH: it defeats 92f's purpose on every fresh machine.
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f demo gate and probe, PR #70, 2026-12-04.
+- **Status** — **CLOSED 2026-12-04 by 92f round 2 (PR #70, `faae9f1`).** `install.bat` creates the folder; the write creates nothing before approval, and refuses a package target (removing a folder it created there). Demo gate: with the folder removed, an approved write refused naming the installer and left nothing in either place (F1, F2); with it present, the write landed at the real path and nothing appeared in the package (K1, K2). The case-C migration of an existing package copy was not exercised on the rig.
+
+### R179 — A card's decision arrives after the model's turn, so its reply describes the card as pending
+
+- **What happened** — 92f gate G1, G3, G6. `microclaw_wait` returns the card and the model ends its turn; the decision lands later. In the Code tab the decline was recorded within seconds, but the reply said "A confirmation card is waiting for you in Chat", taking "in Chat" from `write_security_config`'s own pending message. In Chat the replies to an approved write and a declined acquisition both said the action was waiting. G6's reply also offered to "check the job again" on "go ahead".
+- **Why it matters** — a Code-tab user is sent to a Chat card that does not exist, and in every case the chat's last word on the action is stale.
+- **What a fix would look like** — the server knows the client before issuing a card (`job.client`), so a host that cannot answer is refused in `confirm()` with the Code-tab reason, synchronously, and the model reports it in the same turn. For Chat, the pending text says the decision is reported on the next message.
+- **Where** — LOCAL; one Desktop session confirms.
+- **Importance** — MEDIUM
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+- **92f round 2, 2026-12-04** — the same in both tabs. G1 (Code tab, declined 14:05:01) said the config was "waiting for you to approve the confirmation card" and offered Chat or serve. G7 (Chat) said the timelapse was waiting for approval while the card above it read `declined` (14:13:29).
+
+### R180 — Stopping browser setup with Ctrl+C prints a traceback and skips the installer's fallback text
+
+- **What happened** — 92f gate step 2. The installer says to stop the setup server with Ctrl+C; that printed a `KeyboardInterrupt` traceback through uvicorn. `Browser setup did not finish` was then not printed, though setup had not finished: a Ctrl+C exit code is negative, and `if not errorlevel 1` reads it as success.
+- **Why it matters** — the documented stop looks like a crash, and a user who stops early loses the retry and Chat-route text.
+- **What a fix would look like** — `serve` exits quietly on Ctrl+C; the installer chooses its closing text by whether a config was written, not by the exit code.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+- **92f round 2, 2026-12-04** — the same traceback at step 2, and no `Browser setup did not finish`. n=2.
+
+### R181 — The card's 300 s window was 6 s from expiring when a person approved after reading the YAML
+
+- **What happened** — 92f gate step 4: the setup card became visible at 12:56:16 UTC and was approved at 13:01:10, 294 s into `CONFIRM_TIMEOUT_S = 300`. The operator had been asked to read the YAML first. n=1.
+- **Why it matters** — an expiry declines a write the person meant to approve, and setup starts over.
+- **What a fix would look like** — an operator decision on a longer window for setup cards, whose summary is the longest a person reads, or a card that shows the time left.
+- **Where** — LOCAL.
+- **Importance** — LOW: n=1, recoverable.
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f demo gate, PR #70, 2026-12-04.
+
+### R182 — The burst clause tells a 600-frame run that thousands of further exposures may occur
+
+- **What happened** — 92f round 2, G7: a 600-frame, zero-interval timelapse asked one card, which said the burst could not be stopped promptly and "thousands of further exposures may occur". A 600-frame burst has at most 600 exposures. The sentence is fixed text in `_authorize_acquisition` (`tools.py`), written by design/60 D5 for a 100,000-frame run.
+- **Why it matters** — a card that overstates a small run teaches people to skim the card that is right about a large one.
+- **What a fix would look like** — word the clause from the plan: up to `plan.frames` exposures, quoted as a number, never "thousands".
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/92` 92f round 2 demo gate, PR #70, 2026-12-04.
