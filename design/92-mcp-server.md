@@ -64,12 +64,14 @@ reimplemented.
 
 - **Startup is serve's, not a shortcut.** It classifies the safety config and
   validates the live rig the same way `build_session` does
-  (`webserve.py:555–623`). With a missing, invalid or mismatched config it
-  publishes only what serve's setup path allows. The first 92a pass may publish
-  a single tool that says *run `microclaw serve` once to set this machine up*.
-  It never publishes all 83 tools over an unchecked config.
-- **The stdio stream belongs to JSON-RPC.** All of MicroClaw's output goes to
-  stderr. The exit pause that `__main__` registers for shortcut launches
+  (`webserve.py:580–592`). It never publishes all 83 tools over an unchecked
+  config. **As built (92a):** with a missing or invalid config, or a live rig
+  that fails validation, it publishes `microclaw_start`, which returns the
+  diagnostic and says to run `microclaw serve`, plus the card's app-only tools.
+  It has no setup tools. That is 92f's subject.
+- **The stdio stream belongs to JSON-RPC** from the moment `run_stdio` takes
+  the descriptors; the CLI's imports run before that. All of MicroClaw's output
+  goes to stderr. The exit pause that `__main__` registers for shortcut launches
   (`shortcut.py`) must not be registered in this mode, and `stdin` is the
   protocol. 92a proves on the demo machine that nothing else writes to stdout,
   child processes included.
@@ -82,10 +84,13 @@ reimplemented.
   rollback stay with `updater-launcher.ps1`. **Only `install.bat` writes
   `microclaw-mcp.cmd`** (design/58).
 - **Staging must not wipe a slot that MCP is still using.** It has to know a slot
-  is in use by an MCP process before it rebuilds it. 92c owns this.
-- **Both builders install the `mcp` extra.** `install.bat` (every branch,
-  including the extension fallback) and `stage_inactive_slot` install it, and
-  the pre-publication smoke check imports the MCP entry point too. An install
+  is in use by an MCP process before it rebuilds it. 92c owns this. **As built:**
+  staging checks once for a running executable in the inactive slot and defers;
+  a server started between that check and the rebuild is not seen.
+- **Both builders install the `mcp` extra.** `install.bat` and
+  `stage_inactive_slot` both install `[serve,mcp]`. Only staging has the
+  extension fallback and the pre-publication smoke check, which imports the MCP
+  entry point too. An install
   that predates 92 gets it from the next `install.bat`.
 
 Every tool description fits Claude Code's 4,096-char cap (longest:
@@ -152,7 +157,11 @@ probe 2 must measure:
 3. `microclaw_answer` refuses without the live nonce.
 
 A nonce that has expired, been used, or been invalidated by Stop is refused.
-Job status shows `awaiting_confirmation`.
+Job status shows `awaiting_confirmation`. The decision is one exclusive create
+(`mcp_cards._decide`), so Stop and a click compete for it: Stop declines a card
+nobody has answered, and cannot revoke an approval that already won. An answer
+from a non-`claude-ai` connection gets an error, and the job sees the decline
+through the card's status.
 
 **Hosts without MCP Apps** get no card. There, a confirmation is **declined**
 with a reason naming the host. It is never routed to the model. Elicitation for
@@ -305,7 +314,10 @@ serve.
   process left), and AcqEngJ holds the submitted events and finishes them
   unsupervised: both rounds recorded 3 of 12 frames and saved 12 of 12. A
   restarted server reports the last job from the acquisition records, never as
-  running. When the last record is not a teardown, it says Micro-Manager may have
+  running. That report is a snapshot of the newest records in the shared store,
+  not proof the run ended: it checks neither which process wrote them nor
+  whether that process is alive, so a sibling server's live run can appear in
+  it. When the last record is not a teardown, it says Micro-Manager may have
   saved more, up to all of it, and asks for a count before any re-run. Nothing
   after the `with` block (restoration, the final record) runs on a kill (R169).
 - **Two clients** (Desktop and the Claude Code CLI, or MCP and `serve`) behave
@@ -344,7 +356,8 @@ the same shape as the first probe). It runs before 92b and can run alongside
 92a.
 
 **92a — launch.** `microclaw mcp` with D1's startup checks, D2, images, and a
-clean stdio stream. **It publishes every tool serve publishes in the same mode,
+clean stdio stream. **On a set-up machine it publishes every tool serve
+publishes (setup mode is 92f's),
 and every confirmation is declined** with a reason that names the missing card
 (operator decision, 2026-12-02). The stdin default must never run under MCP,
 because stdin is the protocol. Bounded moves and snaps run under the existing
@@ -419,10 +432,7 @@ never returns, and B6 passed on the same `None` without its check running
 
 Found and not fixed: R169–R174.
 
-**92d — export over MCP.** D5's call record, and `export_session_script`
-reads it instead of refusing. Demo-machine gate: a snap and a short timelapse
-over MCP, then an exported script that runs standalone, with the same checks
-serve's export gates use.
+**92d — export over MCP** is planned below, after 92e and 92f.
 
 **92c — install and update.** `microclaw-mcp.cmd`, Desktop registration (all
 three config locations) and Claude Code registration, removal, the extras in both
@@ -467,6 +477,189 @@ phase's PASSED log is a rerun from a shell inside Desktop's package, where
 I4 3.1 s). The operator's own run is `block92c-install-first.log`: 2 locations,
 I4 2.2 s, and only I3 failing, from the scoring defect.
 
+**92e — fresh install.** Owns R168. Gate only: no product change.
+
+- **What is measured.** 92c's 2.2 s came from an upgrade that reused the venv.
+  92e installs into an empty `%LOCALAPPDATA%\microclaw` and times the first
+  start the way Desktop launches it (`cmd.exe /d /c <launcher>` from
+  `C:\WINDOWS\system32`), with Desktop quit. It records three numbers: spawn to
+  the `initialize` reply, spawn to the full `tools/list`, and the gap between
+  them. They are **not** import time and connect time. `_serve` imports `agent`
+  and `tools` before it starts the bridge thread, and that thread classifies
+  the config and connects **while** `initialize` is answered
+  (`mcp_server.py:266`, `:569`). If spawn-to-list is slow, a separate run
+  attributes it (stderr timestamps, or `-X importtime`). Desktop's own first
+  connect is recorded separately, after the timed runs.
+- **What "cold" means here.** It is a new venv with uv's cache warm. The gate
+  does not clear the user's uv cache. `install.bat` compiles bytecode and
+  runs the slot's Python (`:write_managed`) before the first MCP launch, so
+  the record says so.
+- **State the gate moves and restores.** It snapshots first, and it puts
+  everything back in a `finally`, including when the install fails partway:
+  - **Preflight:** Desktop quit, no process running from
+    `%LOCALAPPDATA%\microclaw`, uv already installed (the gate must not install
+    tooling outside its snapshot), and a reviewed safety config in
+    `%APPDATA%\microclaw`, so the installer skips setup (R175 is 92f's).
+  - **The local tree.** `%LOCALAPPDATA%\microclaw` is renamed aside and renamed
+    back. That one move carries the slots, launchers, `active-slot.txt`,
+    `update-state.json`, the MCP store and the logs.
+  - **Every Desktop config** `desktop_config_paths()` returns, saved
+    byte-for-byte, with absence recorded. Each is restored or removed, and the
+    `.bak-<stamp>` files `register-mcp` writes beside them are deleted.
+  - **Claude Code's user-scope entry,** if `claude` is on PATH: the earlier
+    `claude mcp get microclaw` output is put back. It is NOT EXERCISED on the
+    demo machine.
+  - **The shortcut** `Microclaw.lnk` in `shortcut.desktop_dir()` (not
+    `~\Desktop`), saved and restored.
+  - **Afterwards** the gate checks that no restored file names the evidence
+    folder (design/58's rule).
+
+**Gate, demo machine, 2026-12-04: passed** (PR #69; pin `c04cbbd`). Every
+phase passed on one trip with no gate fix. S2 and R6 NOT EXERCISED (no `claude`
+on PATH). Measured, spawn → `initialize` / full `tools/list` (90 tools):
+
+| Start | initialize | tools/list |
+|---|---|---|
+| cycle 1 cold | 4.65 s | 5.18 s |
+| cycle 1 warm | 3.36 s | 4.04 s |
+| cycle 2 cold (importtime on) | 3.52 s | 3.70 s |
+| cycle 2 warm | 3.76 s | 4.03 s |
+
+- Installs into an empty tree took 25.7 s (two downloads) and 10.0 s. Bytecode
+  compilation of 7,824 files was 4.6 s and 2.7 s of that.
+- **R168 closed.** A first start through `install.bat` is about 5 s, not
+  120 s. 92a's `.venv-92a` was built with `uv pip install` and no
+  `--compile-bytecode`, unlike `install.bat:251` and `updates.py:514`, so its
+  first start compiled the dependency tree while importing. That is the likely
+  cause but it is not measured: no run here omitted the compile.
+- G1: Desktop connected on its first launch. Its two servers wrote
+  `server_start` 23 s and 28 s after the run ended (Desktop's own launch time
+  was not recorded). The relaunch after restore (about 6.5 s and 4.6 s from
+  spawn to `server_start`) was read on the machine and is not in the zip.
+- D1's PIDs do not match D2's. Two live servers and two `server_start` records
+  since the run, with no others, is consistent with each server being **three**
+  processes: `microclaw.exe`, the venv's `python.exe` trampoline, and the base
+  uv interpreter, whose PID `server_start` records. D1 lists only processes
+  under the install tree, so the third was never captured. That is an inference,
+  not a measured process tree.
+- Attribution: in cycle 2's import profile (3.5 s to `initialize`, perturbed),
+  `microclaw.agent` is 2.1 s cumulative, `microclaw.__main__` 0.66 s and
+  `microclaw.mcp_server` 0.50 s. Stderr timing is not usable for the connect
+  step: `Connecting to Micro-Manager...` arrived after the gate's stdin EOF,
+  so that print is buffered until exit.
+- G2: the model said "I'll … grab an image" before it read the state, and
+  snapped (R172).
+
+**92f — setup through Claude Desktop.** Owns R175. Today a fresh machine needs
+an API key once, for setup, even if the person only uses Desktop. A Claude
+subscription is much easier to get than an API key, so 92f lets `microclaw mcp`
+run setup itself. **It adds no second setup.** It reuses `setup_tools.py`
+(`SETUP_TOOL_REGISTRY`, `SETUP_TOOL_SCHEMAS`, `SetupDraft`,
+`SetupWriteCapability`, `write_security_config`), the setup dispatch in
+`execute_tool(registry=..., setup_mode=True)`, and the card from D3. It does
+not construct `SetupSession`, because that also builds browser chat state and
+history. It reuses the same parts.
+
+**`serve` stays the primary route** (operator, 2026-12-03). Its flag, schemas,
+`SETUP_FIRST_MESSAGE`, messages and browser flow stay as they are, and its
+existing setup tests pass unchanged. There is **one deliberate shared change:**
+the final publish becomes create-only (below). Today two setups that finish at
+the same moment end with the later one overwriting the earlier one. After the
+change, the later one refuses. Operator decision, 2026-12-03: create-only for
+both. Two setups at once on one machine are very unlikely, and a refusal is the
+safer outcome.
+
+- **Startup.** The setup path applies only when the config is the **per-user
+  default** (`paths.default_safety_config()`) and `classify_safety_config`
+  says `missing` or `blocked`. Then the bridge worker connects as
+  `SetupSession` does (no guard, then `enumerate_rig`) and builds a
+  `SetupDraft`. It publishes `microclaw_start`, the setup schemas and the card
+  tools. Every call dispatches through `execute_tool` with
+  `SETUP_TOOL_REGISTRY` and `setup_mode=True`, so a direct call to a hardware
+  tool by name is refused, even one the host cached. `microclaw_start` returns
+  `_system_blocks(setup_mode=True, host=True)` and `SETUP_FIRST_MESSAGE`. A
+  `--safety-config` path, a failed connection or a live-validation failure
+  keeps today's diagnostic.
+- **Write authority** (operator decision, 2026-12-03). design/48 gives write
+  authority only to a launch with `--setup-write-security-config`, so the
+  desktop shortcut (plain `serve`) can never write. Desktop always launches the
+  server with the same fixed command, so a flag cannot do that job here. Under
+  MCP, a `missing` default config enables the single write. A `blocked` one
+  stays read-only, as in serve: the writer is not listed, and dispatch refuses
+  it. What stops a write nobody asked for is the card, which only a person can
+  answer. The Code tab declines, with a reason pointing to Chat.
+- **The write.** `write_security_config` already validates through the real
+  loader and asks `CONFIRM_FN` with the exact YAML and destination. Under MCP
+  that confirmation is a card. The draft and the approved bytes stay in the
+  process that issued the card. The other Desktop process only records the
+  click, through the shared card store (D3). The publish is **create-only and
+  atomic.** The validated temporary file is moved into place with a call that
+  fails if the target exists (on Windows, `os.link` then unlink, or
+  `MoveFileEx` without `REPLACE_EXISTING`), never `os.replace`. Opening the
+  final path with `"x"` and then writing it would let a reader see a partial
+  file. A collision returns the refusal and restart-required.
+- **When the file appears mid-session** (this process, the other Desktop
+  process or serve), any setup call that finds it retires the writer, discards
+  the draft and returns restart-required. The lifecycle and card tools keep
+  working so the job can report its outcome.
+- **Restart.** Tools are not unlocked in place (design/48). The result text is
+  MCP's own: quit Claude Desktop fully and open it again. Serve's message talks
+  about a browser tab and the desktop shortcut. Acceptance is a full
+  quit-and-reopen. Whether a reconnect alone is enough is recorded, not relied
+  on.
+- **Everything else that sends a Desktop user to an API key.** Under MCP,
+  `_system_blocks(host=True)` tells the model to "direct the user to
+  `microclaw serve`" for every rig save (`agent.py:909`). That text predates
+  92b's cards. `save_knowledge` confirms with a card in Chat, so the host text
+  uses the exact-topic save guidance, with approval in Chat, and only for the
+  host. Also audit:
+  - the decline reason for a host without cards
+  - `_startup`'s diagnostics
+  - the live-mismatch messages
+
+  Each says what to do in Desktop. Export's redirect to serve stays until 92d.
+  Replay the interview opening on a recorded payload before and after.
+- **Installer (R175).** With no safety config, neither route works until setup
+  has run. So today's "You need an Anthropic API key" is true, and stays true
+  until 92f lands. Browser setup still starts after the bridge check, as today,
+  because serve is the primary route. The text before it gives the second
+  route: with only a Claude subscription, close this window, then quit and
+  reopen Claude Desktop and ask it to set up MicroClaw. The key (or a local
+  model) is described as the browser setup's need, not MicroClaw's, and so is
+  the retry text. It adds no prompt.
+- **Tests** drive the real stdio server with the `mcp` SDK client against a
+  missing default config:
+  - the setup tools are listed and the hardware tools are not, and a direct
+    hardware call is refused
+  - an approved card writes the file once; a declined card writes nothing
+  - the Code tab declines
+  - a `blocked` config and a `--safety-config` path are read-only
+  - a file that appears mid-session retires the writer
+  - a create-only collision refuses without changing the file
+  - serve's setup tests pass unchanged
+
+  The SDK peers prove the plumbing. Desktop proves the host boundary.
+- **Demo-machine gate** (design/48's acceptance, through Desktop): rename the
+  safety config aside, set up in Chat and approve the card through Desktop's
+  second process, then try the Code tab once and see it decline. Quit and
+  reopen Desktop. Then the full tool list, an out-of-bounds move refused, and
+  a large acquisition that asks once, each asked for in so many words (R172's
+  unrequested snap). Put the original config back at the end.
+- **Not in 92f: changing the bounds later.** When the microscope changes, the
+  bounds should be editable. Today neither route can do it, because both refuse
+  to overwrite. The person must move the file aside and run setup again (R176).
+
+**92d — export over MCP** (after 92f). D5's call record. The server stores each
+completed call once, with its job id and dispatch order, and never a `running`
+snapshot. `export_session_script` reads a stable snapshot of it, shaped into
+the paired `tool_use`/`tool_result` blocks the exporter already reads, with ids
+that `tool_use_ids` can name. Lifecycle tools (`microclaw_wait`, `_jobs`,
+`_stop`, `_start`, the card tools) and setup calls are left out. An export
+while a job runs covers finished calls only and says so. Demo-machine gate: a
+snap and a short timelapse over MCP, with the timelapse crossing at least one
+`microclaw_wait`. Then an exported script that runs standalone, with the same
+checks serve's export gates use. The acquisition is emitted and runs **once**.
+
 ## Run ledger
 
 | Block | Branch | Start | PR | Status |
@@ -476,4 +669,6 @@ I4 2.2 s, and only I3 failing, from the scoring defect.
 | probe 2 | `design92/mcp-probe` | `195d8dc` | — | run 2026-12-02 on the demo machine, two rounds (fix `7359944`); findings under D3; Code-tab confirmations declined (operator, 2026-12-02) |
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
-| 92d | — | — | — | after 92b (export over MCP; refuses until then) |
+| 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
+| 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | demo gate passed 2026-12-04 (one trip, pin `c04cbbd`, no gate fix); R168 closed (first start ~5 s); R172 n+1 |
+| 92f | — | — | — | planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |

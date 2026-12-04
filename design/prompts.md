@@ -12153,3 +12153,28 @@ operator's own run is the evidence. Name which file is which in the record.
 
 **Counts.** One trip, every phase passed after two gate fixes made on the
 machine (`41f16bb`, `a712ccf`). No product defect. R175 (installer API-key prompt) opened from review.
+
+## design/92 block 92e — fresh-install gate (R168; PR #69)
+
+**A slow start found through a hand-built venv says nothing about the
+installer until the installer is timed.** R168 came from `.venv-92a`, made with
+`uv pip install` and no `--compile-bytecode`. `install.bat` and the updater both
+compile. Through the shipped path the first start was ~5 s. Before opening a row
+about "a new install", check that the subject was built the way an install is.
+
+**A PID mismatch between two limbs can be the process tree, not a defect.** The
+venv's `python.exe` is a trampoline that starts the base uv interpreter, and
+`server_start` records the grandchild's PID. D1 lists only processes under the
+install tree, so no PID matched. Counting is consistent with that (two live
+servers, two records since the run), but the gate never captured the third
+process, so it stays an inference. 92c's "each server is two processes" was
+likely one short. A limb that filters a process list by path cannot see a child
+that lives elsewhere.
+
+**Stderr arrival time is not a timestamp for a print that does not flush.**
+`Connecting to Micro-Manager...` reached the gate after its own stdin EOF. The
+import profile carried the attribution instead: `microclaw.agent` is 2.1 s of a
+3.5 s start.
+
+**Counts.** One trip, every phase passed, no gate fix. R168 closed; R172 seen a
+third time; R177 opened from the PR's Windows CI.

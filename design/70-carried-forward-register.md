@@ -127,6 +127,7 @@ Rows added since the triage:
 | `R167`–`R168` | `design/92` block 92a's demo gate, scored from artifacts 2026-12-02 |
 | `R169`–`R174` | `design/92` block 92b's demo gate, two rounds, scored from artifacts 2026-12-03 |
 | `R175` | `design/92` block 92c's review, 2026-12-03 |
+| `R176` | `design/92` 92f's plan, operator, 2026-12-03 |
 
 
 ## The work queue
@@ -250,6 +251,8 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R173` | [The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed](#r173) | LOW | SMALL |  |
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
 | `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
+| `R176` | [Neither route can change the security bounds after the microscope changes](#r176) | LOW | MEDIUM |  |
+| `R177` | [Two worker-lifetime and file-lock tests failed once each on Windows CI](#r177) | LOW | SMALL |  |
 
 **Demo machine**
 
@@ -273,7 +276,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R157` | [On a slowed demo machine, a disk-following package moves MDA frames onto a ~21 ms gap](#r157) | MEDIUM | SMALL |  |
 | `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
 | ~~`R167`~~ | ~~[Under MCP, a relative output path resolves against Desktop's working directory](#r167)~~ | — | — | **CLOSED 2026-12-03 by `design/92` 92c (PR #68)** |
-| `R168` | [A new install's first `microclaw mcp` start took more than 120 s to answer](#r168) | MEDIUM | SMALL |  |
+| ~~`R168`~~ | ~~[A new install's first `microclaw mcp` start took more than 120 s to answer](#r168)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92e (PR #69)** |
 | `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM |  |
 | `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
@@ -3542,11 +3545,12 @@ the model" as the actual blast radius.
 - **Why it matters** — Desktop has its own connection timeout. If a fresh install's first start exceeds it, the connector shows as failed on the user's first try.
 - **What a fix would look like** — measure Desktop's timeout and a fresh install's first start, split into import and connect time. If the start is too slow, 92c's installer warms the environment (for example, compiles bytecode) before it registers the server.
 - **Where** — DEMO.
-- **Block** — NONE. 92c did not settle it.
+- **Block** — `design/92` 92e (cold-install gate). 92c did not settle it.
 - **Importance** — MEDIUM: n=1.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
 - **92c gate, 2026-12-03** — first start after `install.bat` 2.2 s, second 2.1 s, and Desktop connected first time. But that install was an upgrade that reused the environment, so only the reinstalled package was cold. A brand-new venv's first start is still unmeasured. Settle it with a demo-machine install into an empty `%LOCALAPPDATA%\microclaw`.
+- **Status** — **CLOSED 2026-12-04 by 92e (PR #69).** Two installs into an empty tree, each started the way Desktop starts it: spawn → full `tools/list` 5.18 s and 3.70 s cold, 4.04 s and 4.03 s warm. Desktop connected on its first launch. Likely cause of 92a's 120 s, not measured: `.venv-92a` was built without `--compile-bytecode`, which `install.bat` and the updater both pass (7,824 files, 4.6 s). The case would recur only for a developer venv built the same way.
 
 ### R169 — Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes
 
@@ -3590,10 +3594,11 @@ the model" as the actual blast radius.
 - **Why it matters** — a snap is an exposure. On the demo camera it is free; on a sample it is an unrequested dose, the same class as R27 (live view started unprompted).
 - **What a fix would look like** — check whether the host prompt's guidance against unrequested exposure (R27's) reaches the model under MCP via `microclaw_start`; replay the opening on recorded payloads before changing wording.
 - **Where** — DEMO.
-- **Importance** — MEDIUM: n=2, a dose class.
+- **Importance** — MEDIUM: n=3 snaps in three gates, a dose class.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
 - **92c gate G2, 2026-12-03** — the same opening, the same snap. The model justified it in its reply ("This rig runs Micro-Manager's demo configuration, so a snap can't harm a sample"), so it reasoned about dose and decided on its own. Desktop also showed no tool-permission prompt (granted per server name by earlier gates), so nothing stood between the question and the exposure. On a fresh Desktop the first prompt is the only stop, and after "Always allow" there is none.
+- **92e gate G2, 2026-12-04** — the same opening, the same snap, the third gate running (92b, 92c, 92e). This time the model announced it before reading any state ("I'll check the microscope's current state and grab an image"), so the decision preceded anything it could have weighed. The reply then reported SNR ≈ 0.95 on the demo pattern.
 
 ### R173 — The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed
 
@@ -3621,6 +3626,29 @@ the model" as the actual blast radius.
 - **Why it matters** — a user who only wants Desktop is told they need a paid API key and is put into a setup they do not need.
 - **What a fix would look like** — say both routes: Claude Desktop is ready after a restart, and the browser app needs a key. Make the browser setup something the user chooses.
 - **Where** — LOCAL; a demo-machine fresh install shows it.
+- **Block** — `design/92` 92f (setup through Desktop, and the installer's text with it). Found 2026-12-03: Desktop is not ready without setup either. With no safety config, `microclaw mcp` publishes only `microclaw_start`, which sends the person to `microclaw serve`.
 - **Importance** — MEDIUM
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92c review, PR #68, 2026-12-03.
+
+### R176 — Neither route can change the security bounds after the microscope changes
+
+- **What happened** — raised by the operator while planning `design/92` 92f, 2026-12-03. Setup writes `safety_config.yaml` once and refuses to overwrite it, in serve (design/48) and, after 92f, under MCP. A rig whose stages change has no way to update its bounds except moving the file aside by hand and running setup again.
+- **Why it matters** — rare, but when it happens the person must know an undocumented step, and a stale file keeps bounds for hardware that is gone.
+- **What a fix would look like** — an operator decision first on how authority works for a replacement. One shape: setup opens with the current file as its draft, and the write replaces it only after a card or browser confirmation that shows the old and new bounds side by side, keeping the old file as a backup.
+- **Where** — LOCAL.
+- **Importance** — LOW: rare.
+- **Effort** — MEDIUM
+- **Provenance** — `design/92` 92f plan, operator, 2026-12-03.
+
+### R177 — Two worker-lifetime and file-lock tests failed once each on Windows CI
+
+- **What happened** — PR #69, run 47137506419, `windows-latest`, 2026-12-03. The PR changed only files under `design/` that no test loads, and a rerun of the same job passed. 2 failed, 6032 passed:
+  - `test_acquisition_analysis.py::test_keyboard_interrupt_notifies_cancelled_unknown_once_and_reraises` — `KeyError: 'message'`. The supervisor records an `acquisition` notification without a `message` when the worker's stdin is already closed or the worker has exited (`skill_supervisor.py` `_notify`), and the test assumes delivery. Same family as R153.
+  - `test_catalog_intake.py::test_83f6_gate_selftest_is_offline_and_discriminates` — `PermissionError` reading `.../packages/lock-fixture/job.json`. Cause not identified, n=1.
+- **Why it matters** — a red Windows check on a PR that cannot have caused it costs a rerun and trains people to ignore the check.
+- **What a fix would look like** — for the first, make the test wait for the worker to be ready before interrupting, or assert on the undelivered entry's `reason`; for the second, find which handle holds `job.json` (a writer still open, or a reader racing the atomic replace).
+- **Where** — LOCAL (Windows CI).
+- **Importance** — LOW: n=1 each, passes on rerun.
+- **Effort** — SMALL
+- **Provenance** — PR #69 CI, 2026-12-03.
