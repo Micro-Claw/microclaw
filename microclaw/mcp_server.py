@@ -10,7 +10,9 @@ import sys
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager, suppress
+from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import count
 
 import anyio
 from mcp import types
@@ -35,14 +37,6 @@ INSTRUCTIONS = (
     "Call microclaw_start first in each conversation to get MicroClaw's operating "
     "guidance and current microscope state. Call it again to refresh that context."
 )
-# design/92: export reads the session's tool-call records, which this server
-# does not keep yet (its own block). Refused rather than published broken: an
-# export from an empty record would hand the user a script that omits the run.
-EXPORT_REFUSED = (
-    "export_session_script is not available over MCP yet: this server does not "
-    "keep the session record the export is built from. Use `microclaw serve` to "
-    "export a standalone script."
-)
 JOB_WAIT_S = 100.0
 FINISHED_JOB_LIMIT = 16
 # Issue to visible, which includes the model's delay before microclaw_wait:
@@ -57,7 +51,8 @@ UI_EXTENSION = "io.modelcontextprotocol/ui"
 OFFLINE_TOOLS = frozenset({
     "analysis_job_status", "calibrate_snr_threshold",
     "delete_knowledge", "describe_hook",
-    "export_dataset_as_tiff", "generate_and_save_hook", "get_current_datetime",
+    "export_dataset_as_tiff", "export_session_script", "generate_and_save_hook",
+    "get_current_datetime",
     "get_knowledge", "inspect_artifacts", "list_hooks", "load_skill",
     "rank_hook_log", "read_hook_from_file", "read_hook_log", "run_analysis_on_saved_dataset",
     "save_knowledge", "search_skill_catalog", "validate_positions", "write_text_file",
@@ -153,10 +148,12 @@ def _content(result):
     return blocks
 
 
-def _result(value, *, structured=None):
+def _result(value, *, structured=None, is_error=False):
     if isinstance(value, dict):
         value = json.dumps(value, default=str)
-    return types.CallToolResult(content=_content(value), structured_content=structured)
+    return types.CallToolResult(
+        content=_content(value), structured_content=structured, is_error=is_error,
+    )
 
 
 def _mcp_tool(name, description, fields=None, meta=None):
@@ -226,7 +223,8 @@ def _recover_acquisition(directory):
 
 
 class _Job:
-    def __init__(self, name, arguments, client, ui, bridge):
+    def __init__(self, name, arguments, client, ui, bridge, order):
+        self.order = order
         self.id = uuid.uuid4().hex
         self.name = name
         self.arguments = arguments
@@ -273,13 +271,15 @@ class _Job:
 
     def final(self, *, stopping, onboarding):
         if self.error is not None:
-            raise self.error
+            if self.name == START_TOOL:
+                raise self.error
+            return _result({"error": str(self.error), "job_id": self.id}, is_error=True)
         if stopping:
             return _result({"stop_requested": False, "stop_honoured": False, **self.status()})
         if self.name == START_TOOL:
             return _result(onboarding(self.result))
         result = self.result
-        extras = {}
+        extras = {"job_id": self.id}
         if self.decline_reason:
             extras["confirmation"] = self.decline_reason
         if self.cancel.is_set():
@@ -291,19 +291,17 @@ class _Job:
             extras["frames_accounted"] = frames
         if self.disclosures:
             extras["disclosures"] = self.disclosures
-        if extras:
-            if isinstance(result, str):
-                try:
-                    payload = json.loads(result)
-                except json.JSONDecodeError:
-                    payload = None
-                if isinstance(payload, dict):
-                    if "frames_accounted" in payload:
-                        extras.pop("frames_accounted", None)   # the tool's own count wins
-                    return _result(payload | extras)
-                result = [{"type": "text", "text": result}]
-            result = [*result, {"type": "text", "text": json.dumps(extras, default=str)}]
-        return _result(result)
+        if isinstance(result, str):
+            try:
+                payload = json.loads(result)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict):
+                if "frames_accounted" in payload:
+                    extras.pop("frames_accounted", None)   # the tool's own count wins
+                return _result(payload | extras)
+            result = [{"type": "text", "text": result}]
+        return _result([*result, {"type": "text", "text": json.dumps(extras, default=str)}])
 
 
 async def _serve(args, stdin, stdout):
@@ -315,6 +313,8 @@ async def _serve(args, stdin, stdout):
     work = queue.Queue()
     worker_context = threading.local()
     active = {}
+    dispatch_order = count()
+    call_record = []
     waiting = {}
     cached_state = "Unavailable until the first idle microclaw_start or get_system_state call."
     config_key = os.path.normcase(os.path.normpath(
@@ -415,6 +415,12 @@ async def _serve(args, stdin, stdout):
             rig[0]._microclaw_setup_draft = None
         job.result = result
         job.error = error
+        if not setup and job.name not in {START_TOOL, "export_session_script"}:
+            content = job.result if error is None else json.dumps({"error": str(error)})
+            if isinstance(content, list):
+                # Export reads the text result. Keep image data on the job for MCP replies.
+                content = [block for block in content if block["type"] != "image"]
+            call_record.append((job.order, job.id, job.name, job.arguments, content))
         job.done = True
         finished[job.id] = job
         if len(finished) > FINISHED_JOB_LIMIT:
@@ -428,7 +434,7 @@ async def _serve(args, stdin, stdout):
             job.disclosures.append(event)
         job.changed.set()
 
-    def execute(job, rig, setup=None):
+    def execute(job, rig, setup=None, *, records=None, mcp_running_jobs=None):
         worker_context.job = job
         result, error = None, None
         try:
@@ -454,8 +460,8 @@ async def _serve(args, stdin, stdout):
                 return
             result = tools.execute_tool(
                 "get_system_state" if job.name == START_TOOL else job.name,
-                job.arguments, *(rig if job.bridge else (None, rig[1])),
-                cancel=job.cancel,
+                deepcopy(job.arguments), *(rig if job.bridge else (None, rig[1])),
+                cancel=job.cancel, records=records, mcp_running_jobs=mcp_running_jobs,
                 acquisition_event_sink=lambda event: loop.call_soon_threadsafe(update, job, event),
                 acquisition_diagnostic_writer=writer,
                 acquisition_session_id=stem, tool_call_id=job.id,
@@ -595,8 +601,6 @@ async def _serve(args, stdin, stdout):
                                          + DESKTOP_RESTART})
         if not setup and name != START_TOOL and name not in normal_tools:
             raise ValueError(f"Unknown tool {name!r}.")
-        if not setup and name == "export_session_script":
-            return _result({"error": EXPORT_REFUSED})
         bridge_job = next((job for job in active.values() if job.bridge), None)
         bridge = bool(setup) or _needs_bridge(name, arguments)
         if bridge_job and bridge:
@@ -606,14 +610,35 @@ async def _serve(args, stdin, stdout):
                             "job_id": bridge_job.id})
         capabilities = ctx.session.client_capabilities
         ui = bool(capabilities and UI_EXTENSION in (capabilities.extensions or {}))
-        job = _Job(name, arguments, client, ui, bridge)
+        export_context = {}
+        if not setup and name == "export_session_script":
+            # Dispatch and finish run on this event loop. With no await here,
+            # both snapshots describe the same point in the job lifecycle.
+            records = []
+            for _, call_id, tool, inputs, content in sorted(call_record):
+                records.extend([
+                    {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": call_id, "name": tool,
+                         "input": deepcopy(inputs)},
+                    ]},
+                    {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": call_id, "content": content},
+                    ]},
+                ])
+            export_context = {
+                "records": records,
+                "mcp_running_jobs": [{"tool": j.name, "job_id": j.id} for j in active.values()],
+            }
+        job = _Job(name, arguments, client, ui, bridge, next(dispatch_order))
         active[job.id] = job
         if bridge:
             work.put(job)
         else:
             # Offline tool bodies get no controller. They can run even if a
             # hardware call is in progress or waiting for the person.
-            threading.Thread(target=execute, args=(job, rig), name="microclaw-mcp-offline").start()
+            threading.Thread(
+                target=execute, args=(job, rig), kwargs=export_context, name="microclaw-mcp-offline",
+            ).start()
         return await wait(ctx, job)
 
     async def list_tools(_ctx, _params):

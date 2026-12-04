@@ -2188,6 +2188,8 @@ def export_session_script(
     output_path: str,
     records: list[dict],
     tool_use_ids: list[str] | None = None,
+    *,
+    mcp_running_jobs: list[dict[str, str]] | None = None,
 ) -> dict:
     """Compile recorded calls to a standalone pycro-manager script."""
     path = guard.resolve_in_workspace(output_path)
@@ -2427,8 +2429,24 @@ def export_session_script(
         *(f"{item['tool']} ({item['tool_use_id']}): {item['reason']}"
           for item in not_emitted_calls),
     ])
+    scope_comments = []
+    running_message = None
+    if mcp_running_jobs is not None:
+        scope_comments.append(
+            "# The export record covers every finished call served by this MicroClaw MCP server "
+            "process, across every conversation it served."
+        )
+        if mcp_running_jobs:
+            omitted = ", ".join(
+                f"{job['tool']} ({job['job_id']})" for job in mcp_running_jobs
+            )
+            running_message = (
+                f"This export covers finished calls only. Jobs still running and left out: {omitted}."
+            )
+            scope_comments.append(f"# {one_line(running_message)}")
     lines = [
         "from __future__ import annotations",
+        *scope_comments,
         *([f"print({refusal_summary!r})"] if not_emitted_calls else []),
         *([f"# WARNING: {selection_warning}"] if selected_ids is not None else []),
         "import math",
@@ -2502,6 +2520,9 @@ def export_session_script(
         ],
         "artifact": {"kind": "python", "path": str(path)},
     }
+    if running_message:
+        result["message"] = running_message
+        result["running_jobs"] = mcp_running_jobs
     if skipped_failed_calls:
         result["skipped_failed_calls"] = skipped_failed_calls
     if selected_ids is not None:
@@ -12771,6 +12792,7 @@ def execute_tool(
     setup_mode: bool = False,
     cancel=None,
     records=None,
+    mcp_running_jobs=None,
     acquisition_event_sink=None,
     acquisition_diagnostic_writer: AcquisitionDiagnosticWriter | None = None,
     acquisition_session_id: str | None = None,
@@ -12874,7 +12896,9 @@ def execute_tool(
         if 'analysis' in tool_input:
             tool_input = {key: value for key, value in tool_input.items() if key != 'analysis'}
         if name == "export_session_script":
-            result = fn(ctrl, guard, records=records, **tool_input)
+            result = fn(
+                ctrl, guard, records=records, mcp_running_jobs=mcp_running_jobs, **tool_input,
+            )
         elif name == "set_channel":
             result = fn(ctrl, guard, cancel=cancel, **tool_input)
         else:
