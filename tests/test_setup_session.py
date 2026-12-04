@@ -631,3 +631,40 @@ def test_writer_collision_at_atomic_publish_preserves_existing_bytes(monkeypatch
     assert "SETUP REFUSAL" in result["error"]
     assert result["restart_required"]
     assert not list(tmp_path.glob(f".{target.name}.*.tmp"))
+
+
+def test_writer_succeeds_when_published_temporary_cannot_be_removed(
+    monkeypatch, tmp_path, capsys,
+):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    capability = setup_tools.SetupWriteCapability(True)
+    ctrl._microclaw_setup_write_capability = capability
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "safety_config.yaml"
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", MagicMock(return_value=True))
+    rendered = setup_tools.review_security_config(ctrl, None)["rendered_yaml"]
+    unlink = type(target).unlink
+
+    def unlink_locked_temporary(path, *args, **kwargs):
+        if path.parent == target.parent and path.name.startswith(f".{target.name}."):
+            assert target.exists()
+            raise PermissionError("temporary file is still open")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(target), "unlink", unlink_locked_temporary)
+        result = setup_tools.write_security_config(ctrl, None)
+
+    assert result == {
+        "restart_required": True,
+        "path": str(target.resolve()),
+        "message": setup_tools.RESTART_MESSAGE,
+        "reviewed": True,
+        "declared_stage_ranges": 1,
+    }
+    leftover, = tmp_path.glob(f".{target.name}.*.tmp")
+    assert target.read_bytes() == leftover.read_bytes()
+    assert target.read_text(encoding="utf-8") == rendered
+    assert capability.consumed
+    assert str(leftover) in capsys.readouterr().err

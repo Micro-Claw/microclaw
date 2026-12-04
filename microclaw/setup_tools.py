@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any
 
@@ -328,6 +329,7 @@ def _write_security_config(ctrl, capability: SetupWriteCapability):
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
+    published = False
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=target.parent,
@@ -362,6 +364,8 @@ def _write_security_config(ctrl, capability: SetupWriteCapability):
                 f"SETUP REFUSAL: Could not publish security bounds at {target} with "
                 f"an atomic create-only hard link: {exc}"
             ) from exc
+        capability.consumed = True
+        published = True
     except (SafetyConfigError, OSError) as exc:
         raise SetupRefusal(
             "SETUP REFUSAL: The real security-config loader rejected the generated "
@@ -369,9 +373,14 @@ def _write_security_config(ctrl, capability: SetupWriteCapability):
         ) from exc
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                if not published:
+                    raise
+                print(f"[microclaw] Could not remove setup temporary file {temporary}",
+                      file=sys.stderr)
 
-    capability.consumed = True
     return {
         "restart_required": True,
         "path": str(target),

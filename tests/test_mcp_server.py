@@ -250,6 +250,7 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
                 assert "approves each save in a card" in text
                 assert "Test publisher skill discovery" in text
                 assert "Only the person can answer" in text
+                assert "use Claude Desktop's Chat tab, or use `microclaw serve`" in text
                 assert '## Current system state\n\n{"x_um": 12.5}' in text
                 assert (await client.call_tool("microclaw_start")).content[0].text == text
                 assert [prompt.name for prompt in (await client.list_prompts()).prompts] == ["start"]

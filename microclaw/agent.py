@@ -869,9 +869,10 @@ def _system_blocks(*, setup_mode: bool = False, host: bool = False) -> list[dict
             "unless the person asked you not to wait; then reply and let them ask for "
             "the outcome later. When a confirmation is pending, always call "
             "microclaw_wait at once: the card appears only as its result. "
-            "Only the person can answer a confirmation card in Chat. Use "
-            "`microclaw serve` if this host cannot show the card. Lint-clean hook "
-            "saves still require explicit user consent in chat.\n",
+            "Only the person can answer a confirmation card in Chat. If this host "
+            "cannot show the card, use Claude Desktop's Chat tab, or use "
+            "`microclaw serve`. Lint-clean hook saves still require explicit user "
+            "consent in chat.\n",
         )
     blocks: list[dict[str, Any]] = [
         {
