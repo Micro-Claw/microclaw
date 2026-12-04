@@ -1,5 +1,6 @@
 """Exercise the low-level MCP server over the SDK's subprocess transport."""
 
+import ast
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
@@ -31,7 +32,7 @@ from microclaw import config, credentials, knowledge_manager, paths, session_sta
 from microclaw.__main__ import main
 from microclaw.authorization import RigAuthorizationError
 from microclaw.image_analysis import image_content
-from microclaw.safety import SafetyConstraints
+from microclaw.safety import SafetyConstraints, StageConstraints
 
 case, directory = sys.argv[1:]
 directory = Path(directory)
@@ -77,7 +78,11 @@ def validate(path):
         return real_validate(path)
     return config.ConfigValidationResult(
         Path(path),
-        SimpleNamespace(constraints=SafetyConstraints(workspace_dir=directory)),
+        SimpleNamespace(constraints=SafetyConstraints(
+            workspace_dir=str(directory),
+            stage=StageConstraints(x_min=-10, x_max=10, y_min=-10, y_max=10,
+                                   z_min=-10, z_max=10),
+        )),
         case != "blocked",
         (),
     )
@@ -118,6 +123,7 @@ real_connect = session_startup.connect_live_rig
 session_startup.connect_live_rig = controller_factory
 session_startup.validate_live_rig = validate_rig
 
+@tools.emits_nothing
 def state(ctrl, guard):
     if case == "confirmation-without-job":
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -129,12 +135,15 @@ def state(ctrl, guard):
         stream.write("state\n")
     return {"x_um": 12.5}
 
+@tools.emits(tools.snap_and_analyze._microclaw_emitter)
 def snap(ctrl, guard):
     print("python stdout noise", flush=True)
     subprocess.run([sys.executable, "-c", "print('child stdout noise')"], check=True)
-    return image_content({"mean_intensity": 0.0}, np.zeros((4, 4), dtype=np.uint8))
+    return image_content({"mean_intensity": 0.0, "min_snr": 17.25},
+                         np.zeros((4, 4), dtype=np.uint8))
 
-def slow_mda(ctrl, guard):
+@tools.emits(tools.run_mda._microclaw_emitter)
+def slow_mda(ctrl, guard, settings=None):
     with (directory / "acquisition-calls").open("a") as stream:
         stream.write("run_mda\n")
     tools._emit_acquisition_diagnostic(
@@ -154,15 +163,19 @@ def slow_mda(ctrl, guard):
     tools._emit_acquisition_diagnostic(
         {"type": "acquisition_finished", "outcome": outcome}, lifecycle=True, acknowledge=True,
     )
-    return {"outcome": outcome}
+    result = {"outcome": outcome}
+    if settings is not None:
+        result["resolved_settings"] = {"root": str(directory / "resolved-mda")}
+    return result
 
 
-def export(ctrl, guard, **kwargs):
-    (directory / "export-called").touch()
-    return {"script": "must not be reached over MCP"}
+@tools.emits(tools.move_stage_xy._microclaw_emitter)
+def move_xy(ctrl, guard, x_um, y_um):
+    return {"x_um": x_um, "y_um": y_um}
 
+
+tools.TOOL_REGISTRY["move_stage_xy"] = move_xy
 tools.TOOL_REGISTRY["get_system_state"] = state
-tools.TOOL_REGISTRY["export_session_script"] = export
 tools.TOOL_REGISTRY["snap_and_analyze"] = snap
 tools.TOOL_REGISTRY["run_mda"] = slow_mda
 real_execute = tools.execute_tool
@@ -170,6 +183,8 @@ real_execute = tools.execute_tool
 def count_execute(name, *args, **kwargs):
     with (directory / "dispatches").open("a") as stream:
         stream.write(name + "\n")
+    if case == "export-dispatch-error" and name == "snap_and_analyze":
+        raise RuntimeError("dispatch failed\nsecond line")
     return real_execute(name, *args, **kwargs)
 
 tools.execute_tool = count_execute
@@ -257,7 +272,7 @@ def test_stdio_start_and_image_keep_stdout_parseable(tmp_path):
                 assert (await client.get_prompt("start")).messages[0].content.text == text
                 result = await client.call_tool("snap_and_analyze")
                 assert isinstance(result.content[0], types.TextContent)
-                assert json.loads(result.content[0].text) == {"mean_intensity": 0.0}
+                assert json.loads(result.content[0].text) == {"mean_intensity": 0.0, "min_snr": 17.25}
                 assert isinstance(result.content[1], types.ImageContent)
                 assert result.content[1].mime_type == "image/png"
                 assert result.content[1].data.startswith("iVBOR")
@@ -295,18 +310,138 @@ def test_startup_failures_allow_handshake(tmp_path, case, diagnostic, action, co
     assert (tmp_path / "validated").exists() == validated
 
 
-def test_export_session_script_refuses_over_mcp(tmp_path):
+def test_export_records_image_and_json_with_visible_job_ids(tmp_path):
     async def run():
         with anyio.fail_after(20):
             async with _client(tmp_path) as client:
                 await client.initialize()
-                result = await client.call_tool("export_session_script", {})
-                payload = json.loads(result.content[0].text)
-                assert "not available over MCP" in payload["error"]
-                assert "`microclaw serve`" in payload["error"]
+                start = await client.call_tool("microclaw_start")
+                image = await client.call_tool("snap_and_analyze")
+                state = _payload(await client.call_tool("move_stage_xy", {"x_um": 3, "y_um": 4}))
+                args = {"output_path": "routine.py"}
+                export = _payload(await client.call_tool("export_session_script", args))
+                assert "error" not in export, export
+                assert len(start.content) == 1
+                assert "job_id" not in start.content[0].text
+                snap_id = json.loads(image.content[-1].text)["job_id"]
+                assert export["recorded_calls"] == [
+                    {"tool": "snap_and_analyze", "tool_use_id": snap_id},
+                    {"tool": "move_stage_xy", "tool_use_id": state["job_id"]},
+                ]
+                assert export["emitted_tool_use_ids"] == [snap_id, state["job_id"]]
+                source = (tmp_path / "routine.py").read_text(encoding="utf-8")
+                ast.parse(source)
+                assert "MicroClaw MCP server process" in source.splitlines()[1]
+                assert "across every conversation" in source.splitlines()[1]
+                assert "compute_stats(image, min_snr=17.25)" in source
+                assert source.index("# RECORDED TOOL: snap_and_analyze") < source.index(
+                    "# RECORDED TOOL: move_stage_xy"
+                )
 
     asyncio.run(run())
-    assert not (tmp_path / "export-called").exists(), "the export tool ran over MCP"
+
+
+def test_export_selects_visible_job_id_and_refuses_unknown_id(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path) as client:
+                await client.initialize()
+                image = await client.call_tool("snap_and_analyze")
+                await client.call_tool("move_stage_xy", {"x_um": 3, "y_um": 4})
+                snap_id = json.loads(image.content[-1].text)["job_id"]
+                args = {"output_path": "selected.py", "tool_use_ids": [snap_id]}
+                selected = _payload(await client.call_tool("export_session_script", args))
+                assert "error" not in selected, selected
+                assert selected["emitted_tool_use_ids"] == [snap_id]
+                source = (tmp_path / "selected.py").read_text(encoding="utf-8")
+                assert "# SKIPPED: move_stage_xy — excluded by tool_use id selection" in source
+                assert "core.set_xy_position" not in source
+                args["tool_use_ids"] = ["unknown-job"]
+                refused = _payload(await client.call_tool("export_session_script", args))
+                assert "unknown tool_use id(s): unknown-job" in refused["error"]
+                assert (tmp_path / "selected.py").read_text(encoding="utf-8") == source
+
+    asyncio.run(run())
+
+
+def test_export_while_job_runs_then_replays_finished_calls_in_dispatch_order(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path) as client:
+                await client.initialize()
+                await client.call_tool("microclaw_start")
+                running = _payload(await client.call_tool("run_mda", {"settings": {
+                    "n_frames": 1, "interval_s": 0, "exposure_ms": 5,
+                }}))
+                assert running["status"] == "running"
+                job = {"job_id": running["job_id"]}
+                clock = _payload(await client.call_tool("get_current_datetime"))
+                await client.call_tool("microclaw_jobs")
+                try:
+                    first = _payload(await client.call_tool(
+                        "export_session_script", {"output_path": "during.py"},
+                    ))
+                    assert "error" not in first, first
+                    assert first["recorded_calls"] == [
+                        {"tool": "get_current_datetime", "tool_use_id": clock["job_id"]},
+                    ]
+                    assert "finished calls only" in first["message"]
+                    assert first["running_jobs"] == [{"tool": "run_mda", **job}]
+                    source = (tmp_path / "during.py").read_text(encoding="utf-8")
+                    ast.parse(source)
+                    assert "finished calls only" in source
+                    assert f"run_mda ({job['job_id']})" in source
+                    assert "# RECORDED TOOL: run_mda" not in source
+                finally:
+                    (tmp_path / "release-worker").touch()
+                await client.call_tool("microclaw_wait", job)
+                await client.call_tool("microclaw_wait", job)
+                second = _payload(await client.call_tool(
+                    "export_session_script", {"output_path": "after.py"},
+                ))
+                assert second["recorded_calls"] == [
+                    {"tool": "run_mda", "tool_use_id": job["job_id"]},
+                    {"tool": "get_current_datetime", "tool_use_id": clock["job_id"]},
+                ]
+                assert "running_jobs" not in second
+                assert second["emitted_tool_use_ids"] == [job["job_id"]]
+                source = (tmp_path / "after.py").read_text(encoding="utf-8")
+                assert source.count("# RECORDED TOOL: run_mda") == 1
+                assert source.count("_mda_state = _supervise_mda(") == 1
+                assert "resolved-mda" in source
+                assert "finished calls only" not in source
+
+    asyncio.run(run())
+
+
+def test_export_skips_job_when_dispatch_raised(tmp_path):
+    async def run():
+        with anyio.fail_after(20):
+            async with _client(tmp_path, "export-dispatch-error") as client:
+                await client.initialize()
+                failed = await client.call_tool("snap_and_analyze")
+                assert failed.is_error
+                jobs = _payload(await client.call_tool("microclaw_jobs"))
+                job_id = jobs["last_finished"]["job_id"]
+                exported = _payload(await client.call_tool(
+                    "export_session_script", {"output_path": "failed.py"},
+                ))
+                assert "error" not in exported, exported
+                assert json.loads(failed.content[0].text)["job_id"] == job_id
+                assert exported["recorded_calls"] == [
+                    {"tool": "snap_and_analyze", "tool_use_id": job_id},
+                ]
+                assert exported["emitted_tool_use_ids"] == []
+                assert exported["skipped_failed_calls"] == [{
+                    "tool": "snap_and_analyze", "tool_use_id": job_id,
+                    "reason": "the recorded call did not succeed: dispatch failed second line",
+                }]
+                source = (tmp_path / "failed.py").read_text(encoding="utf-8")
+                ast.parse(source)
+                assert "# SKIPPED: snap_and_analyze" in source
+                assert "image = snap_to_numpy(mm)" not in source
+
+    asyncio.run(run())
 
 
 def test_confirmation_declines_without_input(tmp_path):
@@ -342,7 +477,7 @@ def test_confirmation_without_mcp_job_is_declined_and_audited(tmp_path):
             async with _client(tmp_path, "confirmation-without-job", ui=True) as client:
                 await client.initialize()
                 state = _payload(await client.call_tool("get_system_state"))
-                assert state == {"approved": False}
+                assert state == {"approved": False, "job_id": state["job_id"]}
 
     asyncio.run(run())
     record, = _audit_records(tmp_path)
@@ -469,7 +604,9 @@ def test_running_job_wait_admission_progress_and_restart(tmp_path):
                     assert not waiter.done()
                     (tmp_path / "release-worker").touch()
                     # The tool reports no count; the job adds its last progress count.
-                    assert _payload(await waiter) == {"outcome": "completed", "frames_accounted": 1}
+                    assert _payload(await waiter) == {
+                        "outcome": "completed", "frames_accounted": 1, **job,
+                    }
                 stopped = _payload(await client.call_tool("microclaw_stop", job))
                 assert stopped["status"] == "finished"
                 assert stopped.get("stop_honoured") is not True
@@ -694,7 +831,10 @@ def test_transport_eof_does_not_stop_job(tmp_path, monkeypatch):
                 except MCPError as exc:
                     assert "Connection closed" in str(exc)
                 else:
-                    assert _payload(result) == {"outcome": "completed", "frames_accounted": 1}
+                    payload = _payload(result)
+                    assert payload == {
+                        "outcome": "completed", "frames_accounted": 1, "job_id": payload["job_id"],
+                    }
                 await _marker(tmp_path, "worker-ended")
                 assert not (tmp_path / "cancel-seen").exists()
 
