@@ -3678,7 +3678,7 @@ the model" as the actual blast radius.
 - **Importance** — HIGH: it defeats 92f's purpose on every fresh machine.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f demo gate and probe, PR #70, 2026-12-04.
-- **Status** — **CLOSED 2026-12-04 by 92f round 2 (PR #70, `faae9f1`).** `install.bat` creates the folder; the write creates none and refuses a package target. Demo gate: with the folder removed, an approved write refused naming the installer and left nothing in either place (F1, F2); with it present, the write landed at the real path and nothing appeared in the package (K1, K2). The case-C migration of an existing package copy was not exercised on the rig.
+- **Status** — **CLOSED 2026-12-04 by 92f round 2 (PR #70, `faae9f1`).** `install.bat` creates the folder; the write creates nothing before approval, and refuses a package target (removing a folder it created there). Demo gate: with the folder removed, an approved write refused naming the installer and left nothing in either place (F1, F2); with it present, the write landed at the real path and nothing appeared in the package (K1, K2). The case-C migration of an existing package copy was not exercised on the rig.
 
 ### R179 — A card's decision arrives after the model's turn, so its reply describes the card as pending
 

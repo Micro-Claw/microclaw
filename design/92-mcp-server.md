@@ -682,9 +682,10 @@ Scored from the evidence zip and the server's confirmation logs.
   `%USERPROFILE%\Desktop`, which is not the redirected Desktop.
 
 **Round 2 decision (2026-12-04): fix R178 in 92f.** `install.bat` creates
-`%APPDATA%\microclaw` from outside the package. The setup write creates no
-folder, refuses a resolved target under `Packages\*\LocalCache` with a reason
-naming the installer, and runs nothing before the card that leaves state behind.
+`%APPDATA%\microclaw` from outside the package. The setup write creates nothing
+before the card. After approval it creates a missing folder, and removes it
+again if it resolved into the package. It refuses a resolved target under
+`Packages\*\LocalCache` with a reason naming the installer.
 A package copy left by an earlier setup is moved to the real path by the
 installer. Tests are unit-level; the gate reruns on the demo machine, with K1/K2
 as the limbs that matter and a fresh-folder case that reproduces round 1.

@@ -12192,7 +12192,7 @@ of a process it does not own, check the destination from a process outside it.
 write ran `mkdir` before its card, so the redirected folder existed before any
 approval. Anything that leaves state before a confirmation outlives a "no".
 Round 2 moved folder creation to the installer and made the write create
-nothing.
+nothing before the card.
 
 **Probe before the second round.** A one-minute redirect probe (three cases,
 inside and outside the package) told round 2 exactly what to change: the
