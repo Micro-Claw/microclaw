@@ -49,8 +49,14 @@ work in the browser. When the browser says your security bounds are saved, press
 > setup command the installer prints.
 
 **4. Record your security bounds in the browser.**
-The installer points you at console.anthropic.com for an Anthropic API key — it
-names the site and nothing further — then opens restricted setup. Hardware control and acquisition stay locked. Setup discovers the live axes
+Browser setup needs an Anthropic API key from console.anthropic.com, or a local
+model. **If you only have a Claude subscription**, close the installer window,
+then quit and reopen Claude Desktop and ask it in Chat to set up Microclaw. The
+installer has already registered Microclaw with Desktop, and setup there records
+the same bounds through the same steps, with an approval card in place of the
+browser's confirmation — see
+[Using Microclaw from Claude Desktop](claude-desktop.md#first-time-setup-in-desktop).
+Otherwise the installer opens restricted setup in the browser. Hardware control and acquisition stay locked. Setup discovers the live axes
 — the core XY stage, the core focus device, and any single-axis stage addressed by
 its own device label. Move each one to its safe endpoints in Micro-Manager;
 Microclaw reads those positions, asks you to approve the exact ranges and
@@ -99,9 +105,9 @@ Microclaw updates itself — see [Automatic updates](#automatic-updates). The ZI
 remains the manual route: download it again and double-click `install.bat`. It is
 safe to re-run: it upgrades in place, and leaves your safety limits and API key
 alone. When it finds valid reviewed security bounds it skips setup; you
-do **not** repeat step 4 on an upgrade. **Close Microclaw first** —
-while its console window is open, Windows holds the installed files locked and
-the upgrade will fail.
+do **not** repeat step 4 on an upgrade. **Close Microclaw first**, and quit Claude Desktop
+if you use Microclaw there. While either one is running Microclaw, Windows holds
+the installed files locked and the upgrade will fail.
 
 ## Running it later
 
@@ -179,13 +185,16 @@ There is no uninstaller. To remove Microclaw by hand:
 1. Stop it — **Ctrl+C** in its console window.
 2. Delete the desktop icon. From an active environment you can also run
    `microclaw install-shortcut --remove`, which deletes the `.lnk` and the icon.
-3. Delete `%LOCALAPPDATA%\microclaw`. This is the program itself: both
+3. If you used Claude Desktop, unregister Microclaw from it first:
+   `"%LOCALAPPDATA%\microclaw\env-a\Scripts\microclaw.exe" register-mcp --remove`
+   (or `env-b`), then quit and reopen Desktop.
+4. Delete `%LOCALAPPDATA%\microclaw`. This is the program itself: both
    environments, the launcher, and the update state.
-4. Delete `%APPDATA%\microclaw` **only if you mean to**. This is your reviewed
+5. Delete `%APPDATA%\microclaw` **only if you mean to**. This is your reviewed
    security bounds and, if you did not store the key in the credential store,
    your API key. Keep this directory if you intend to reinstall — a reinstall
    that finds valid reviewed bounds skips setup entirely.
-5. Optionally delete `%USERPROFILE%\.microclaw\hooks` (registered hooks and
+6. Optionally delete `%USERPROFILE%\.microclaw\hooks` (registered hooks and
    their manifest) and any `*_microclaw_*.jsonl` transcripts in the folders you
    ran Microclaw from.
 

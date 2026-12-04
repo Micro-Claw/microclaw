@@ -7,7 +7,9 @@ analysis is attached to an acquisition, and how to walk away with a plain
 Pycro-Manager script.
 
 For the interface itself — the composer, confirmations, the API-key chip, remote
-mode — see [The browser GUI](browser-gui.md).
+mode — see [The browser GUI](browser-gui.md). To use a Claude subscription
+through Claude Desktop instead, see
+[Using Microclaw from Claude Desktop](claude-desktop.md).
 
 ## A session
 
