@@ -131,6 +131,7 @@ Rows added since the triage:
 | `R177` | PR #69's Windows CI run, 2026-12-03 |
 | `R178`–`R181` | `design/92` block 92f's demo gate and redirect probe, scored from artifacts 2026-12-04 |
 | `R182` | `design/92` block 92f's round 2 demo gate, scored from artifacts 2026-12-04 |
+| `R183` | PR #72's CI run and PR #73's temporary cap, 2026-12-04 |
 
 
 ## The work queue
@@ -258,6 +259,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R177` | [Two worker-lifetime and file-lock tests failed once each on Windows CI](#r177) | LOW | SMALL |  |
 | `R180` | [Stopping browser setup with Ctrl+C prints a traceback and skips the installer's fallback text](#r180) | LOW | SMALL |  |
 | `R182` | [The burst clause tells a 600-frame run that thousands of further exposures may occur](#r182) | LOW | SMALL |  |
+| `R183` | [`opentelemetry-api` is capped below 1.46 because 1.46.0 breaks fastapi](#r183) | MEDIUM | SMALL |  |
 
 **Demo machine**
 
@@ -3721,3 +3723,13 @@ the model" as the actual blast radius.
 - **Importance** — LOW
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92f round 2 demo gate, PR #70, 2026-12-04.
+
+### R183 — `opentelemetry-api` is capped below 1.46 because 1.46.0 breaks fastapi
+
+- **What happened** — opentelemetry-api 1.46.0, released 2026-12-04 and pulled in by `anthropic`, breaks fastapi 0.165.1: every request raises `TypeError: get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given` from `fastapi/telemetry/_asgi.py:332`. CI on the unchanged `design92/92d-export` code passed at 15:22 with opentelemetry-api 1.45.3 (run 47364160622) and failed at 17:50 with 1.46.0 (run 47391292936). Reproduced locally in a fresh venv. PR #73 added `opentelemetry-api<1.46` to the `serve` and `test` extras; with it the full suite passed (6048 passed, 149 skipped), and so did CI on both platforms.
+- **Why it matters** — `install.bat`, update staging and CI all install unpinned, so the cap is the only thing keeping the browser GUI working on a new install. It also holds back opentelemetry fixes, and a later `anthropic` that requires 1.46 or newer would make the dependencies unresolvable.
+- **What a fix would look like** — once a fastapi release works with opentelemetry-api 1.46 or newer, raise fastapi's floor to that release and remove the cap from both extras. Check it in a fresh venv resolved like CI (`.[serve,test,ilastik]`), not the dev venv, which keeps older pins.
+- **Where** — LOCAL.
+- **Importance** — MEDIUM: nothing is broken while the cap holds, but it is the one thing between a fresh install and a dead GUI.
+- **Effort** — SMALL
+- **Provenance** — PR #72's CI failure and PR #73, 2026-12-04.
