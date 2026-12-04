@@ -716,7 +716,8 @@ the restored folder's hashes.
 - G2 was observable this round: Chat shows each tool call as an expandable row
   (`list_stage_axes`, `read_stage_positions`, `review_security_config`,
   `write_security_config`, `microclaw_wait`). Restore put back the three
-  original files with hashes equal to the aside manifest.
+  original files with hashes equal to the aside manifest. Desktop asked no
+  tool permission (as in round 1).
 
 **92d — export over MCP** (after 92f). D5's call record. The server stores each
 completed call once, with its job id and dispatch order, and never a `running`
