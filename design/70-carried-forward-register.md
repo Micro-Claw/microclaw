@@ -252,6 +252,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R174` | [`delete_knowledge` asks no confirmation while `save_knowledge` does](#r174) | LOW | SMALL |  |
 | `R175` | [A fresh `install.bat` tells a Desktop-only user they need an API key](#r175) | MEDIUM | SMALL |  |
 | `R176` | [Neither route can change the security bounds after the microscope changes](#r176) | LOW | MEDIUM |  |
+| `R177` | [Two worker-lifetime and file-lock tests failed once each on Windows CI](#r177) | LOW | SMALL |  |
 
 **Demo machine**
 
@@ -3639,3 +3640,15 @@ the model" as the actual blast radius.
 - **Importance** — LOW: rare.
 - **Effort** — MEDIUM
 - **Provenance** — `design/92` 92f plan, operator, 2026-12-03.
+
+### R177 — Two worker-lifetime and file-lock tests failed once each on Windows CI
+
+- **What happened** — PR #69, run 47137506419, `windows-latest`, 2026-12-03. The PR changed only files under `design/` that no test loads, and a rerun of the same job passed. 2 failed, 6032 passed:
+  - `test_acquisition_analysis.py::test_keyboard_interrupt_notifies_cancelled_unknown_once_and_reraises` — `KeyError: 'message'`. The supervisor records an `acquisition` notification without a `message` when the worker's stdin is already closed or the worker has exited (`skill_supervisor.py` `_notify`), and the test assumes delivery. Same family as R153.
+  - `test_catalog_intake.py::test_83f6_gate_selftest_is_offline_and_discriminates` — `PermissionError` reading `.../packages/lock-fixture/job.json`. Cause not identified, n=1.
+- **Why it matters** — a red Windows check on a PR that cannot have caused it costs a rerun and trains people to ignore the check.
+- **What a fix would look like** — for the first, make the test wait for the worker to be ready before interrupting, or assert on the undelivered entry's `reason`; for the second, find which handle holds `job.json` (a writer still open, or a reader racing the atomic replace).
+- **Where** — LOCAL (Windows CI).
+- **Importance** — LOW: n=1 each, passes on rerun.
+- **Effort** — SMALL
+- **Provenance** — PR #69 CI, 2026-12-03.

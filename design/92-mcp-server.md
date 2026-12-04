@@ -533,13 +533,20 @@ on PATH). Measured, spawn → `initialize` / full `tools/list` (90 tools):
   first start compiled the dependency tree while importing. That is the likely
   cause but it is not measured: no run here omitted the compile.
 - G1: Desktop connected on its first launch. Its two servers wrote
-  `server_start` 23 s and 28 s after the run ended. After restore, Desktop's
-  relaunch went from spawn to `server_start` in about 6.5 s and 4.6 s.
-- D1's PIDs do not match D2's, and that is expected: two live servers, two
-  `server_start` records since the run, no others. Each server is **three**
+  `server_start` 23 s and 28 s after the run ended (Desktop's own launch time
+  was not recorded). The relaunch after restore (about 6.5 s and 4.6 s from
+  spawn to `server_start`) was read on the machine and is not in the zip.
+- D1's PIDs do not match D2's. Two live servers and two `server_start` records
+  since the run, with no others, is consistent with each server being **three**
   processes: `microclaw.exe`, the venv's `python.exe` trampoline, and the base
   uv interpreter, whose PID `server_start` records. D1 lists only processes
-  under the install tree. 92c's "two processes" missed the third.
+  under the install tree, so the third was never captured. That is an inference,
+  not a measured process tree.
+- Attribution: in cycle 2's import profile (3.5 s to `initialize`, perturbed),
+  `microclaw.agent` is 2.1 s cumulative, `microclaw.__main__` 0.66 s and
+  `microclaw.mcp_server` 0.50 s. Stderr timing is not usable for the connect
+  step: `Connecting to Micro-Manager...` arrived after the gate's stdin EOF,
+  so that print is buffered until exit.
 - G2: the model said "I'll … grab an image" before it read the state, and
   snapped (R172).
 
