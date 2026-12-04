@@ -210,6 +210,22 @@ rem ---------------------------------------------------------------------
 :migrate_layout
 echo   [3/8] Preparing the managed two-slot layout...
 if not exist "%MC_HOME%" mkdir "%MC_HOME%"
+rem Prepare roaming config outside Claude Desktop and recover redirected files.
+if not exist "%APPDATA%\microclaw" mkdir "%APPDATA%\microclaw"
+powershell -NoProfile -Command ^
+    "$dest = Join-Path $env:APPDATA 'microclaw';" ^
+    "Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'Claude_*' -Directory -ErrorAction SilentlyContinue | ForEach-Object {" ^
+    "    $source = Join-Path $_.FullName 'LocalCache\Roaming\microclaw';" ^
+    "    if (Test-Path -LiteralPath $source -PathType Container) {" ^
+    "        Get-ChildItem -LiteralPath $source -File -Force | ForEach-Object {" ^
+    "            $file = $_.FullName; $target = Join-Path $dest $_.Name;" ^
+    "            try { [IO.File]::Move($file, $target); Write-Host ('  Moved ' + $file + ' to ' + $target) }" ^
+    "            catch { Write-Warning ('Left ' + $file + ' in place. ' + $_.Exception.Message) }" ^
+    "        };" ^
+    "        try { [IO.Directory]::Delete($source) } catch {}" ^
+    "    }" ^
+    "}"
+
 if exist "%MC_HOME%\env" if not exist "%MC_HOME%\env-a" (
     echo   Migrating only %MC_HOME%\env to %MC_HOME%\env-a.
     move "%MC_HOME%\env" "%MC_HOME%\env-a" >nul

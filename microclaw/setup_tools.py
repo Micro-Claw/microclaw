@@ -319,37 +319,74 @@ def write_security_config(ctrl, guard):
 def _write_security_config(ctrl, capability: SetupWriteCapability):
     draft = _state(ctrl)
     document = _schema_3_document(draft)
-    target = paths.default_safety_config().resolve()
-    rendered = yaml.safe_dump(document, sort_keys=False)
+    config_path = paths.default_safety_config()
+    parent = config_path.parent.resolve()
+    target = parent / config_path.name
 
     if target.exists():
         raise SetupRefusal(
             f"SETUP REFUSAL: Security bounds already exist at {target}; refusing to overwrite them."
         )
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    redirect_refusal = (
+        "SETUP REFUSAL: Windows redirected the security bounds folder into Claude Desktop's "
+        "package cache. Rerun install.bat, which creates %APPDATA%\\microclaw outside Claude Desktop."
+    )
+    if parent.exists() and paths.is_package_local_cache(parent):
+        raise SetupRefusal(redirect_refusal)
+
+    rendered = yaml.safe_dump(document, sort_keys=False)
+    contents = rendered.encode("utf-8")
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            validation = Path(scratch) / target.name
+            validation.write_bytes(contents)
+            parsed = ParsedSafetyConfig.from_yaml(str(validation))
+            loaded = yaml.safe_load(contents)
+            if not isinstance(loaded, dict) or loaded.get("reviewed") is not True:
+                raise SafetyConfigError(f"{validation}: reviewed: must be true")
+    except (SafetyConfigError, OSError) as exc:
+        raise SetupRefusal(
+            "SETUP REFUSAL: The real security-config loader rejected the generated "
+            f"document; no file was written at {target}: {exc}"
+        ) from exc
+
+    if not tools.CONFIRM_FN(
+        f"Write these reviewed security bounds to {target}?\n\n{rendered}",
+        kind="setup-security-config",
+    ):
+        raise SetupRefusal(
+            "SETUP REFUSAL: The operator declined writing the security bounds; "
+            "no file was written."
+        )
+    capability.require_unused()
+
     temporary: Path | None = None
     published = False
     try:
+        created = False
+        if not parent.is_dir():
+            try:
+                parent.mkdir(parents=True)
+                created = True
+            except FileExistsError:
+                if not parent.is_dir():
+                    raise
+        parent = config_path.parent.resolve()
+        if paths.is_package_local_cache(parent):
+            if created:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass  # Leave a folder that another process populated or has open.
+            raise SetupRefusal(redirect_refusal)
+        target = parent / config_path.name
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=target.parent,
+            mode="wb", dir=parent,
             prefix=f".{target.name}.", suffix=".tmp", delete=False,
         ) as handle:
-            handle.write(rendered)
             temporary = Path(handle.name)
-        parsed = ParsedSafetyConfig.from_yaml(str(temporary))
-        loaded = yaml.safe_load(temporary.read_text(encoding="utf-8"))
-        if not isinstance(loaded, dict) or loaded.get("reviewed") is not True:
-            raise SafetyConfigError(f"{temporary}: reviewed: must be true")
-        if not tools.CONFIRM_FN(
-            f"Write these reviewed security bounds to {target}?\n\n{rendered}",
-            kind="setup-security-config",
-        ):
-            raise SetupRefusal(
-                "SETUP REFUSAL: The operator declined writing the security bounds; "
-                "no file was written."
-            )
-        capability.require_unused()
+            handle.write(contents)
         try:
             os.link(temporary, target)
         except FileExistsError:
@@ -366,10 +403,9 @@ def _write_security_config(ctrl, capability: SetupWriteCapability):
             ) from exc
         capability.consumed = True
         published = True
-    except (SafetyConfigError, OSError) as exc:
+    except OSError as exc:
         raise SetupRefusal(
-            "SETUP REFUSAL: The real security-config loader rejected the generated "
-            f"document; no file was written at {target}: {exc}"
+            f"SETUP REFUSAL: Could not prepare the security bounds file at {target}: {exc}"
         ) from exc
     finally:
         if temporary is not None:

@@ -62,6 +62,18 @@ def user_config_dir() -> Path:
     return base / APP
 
 
+def is_package_local_cache(resolved: Path) -> bool:
+    """Whether a resolved path is inside a Windows package's LocalCache."""
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if not local_appdata:
+        return False
+    packages = (Path(local_appdata) / "Packages").resolve()
+    if not resolved.is_relative_to(packages):
+        return False
+    parts = resolved.relative_to(packages).parts
+    return len(parts) >= 2 and parts[1].casefold() == "localcache"
+
+
 def user_data_dir() -> Path:
     """Machine-local data: the icon and .cmd wrapper the shortcut points at.
 

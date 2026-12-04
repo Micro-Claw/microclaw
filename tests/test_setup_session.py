@@ -303,6 +303,58 @@ def test_writer_decline_preserves_draft_and_writes_nothing(monkeypatch, tmp_path
     assert ctrl._microclaw_setup_write_capability.consumed is False
 
 
+@pytest.mark.parametrize("approved", [False, True], ids=["decline", "approve"])
+def test_writer_leaves_missing_target_untouched_until_approval(
+    monkeypatch, tmp_path, approved,
+):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    target = tmp_path / "microclaw" / "safety_config.yaml"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(setup_tools.tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+
+    def confirm(*args, **kwargs):
+        assert not target.parent.exists()
+        assert not list(scratch.iterdir())
+        return approved
+
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+    if approved:
+        assert setup_tools.write_security_config(ctrl, None)["path"] == str(target.resolve())
+        assert list(target.parent.iterdir()) == [target]
+    else:
+        with pytest.raises(setup_tools.SetupRefusal, match="operator declined"):
+            setup_tools.write_security_config(ctrl, None)
+        assert not target.parent.exists()
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-parent", "existing-parent"])
+def test_writer_refuses_package_localcache(monkeypatch, tmp_path, existing):
+    ctrl = _setup_ctrl(_inventory(focus="Z"))
+    ctrl._microclaw_setup_write_capability = setup_tools.SetupWriteCapability(True)
+    _complete_draft(ctrl, {"Z.z": (1, 2)})
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    roaming = tmp_path / "Packages" / "X" / "LocalCache" / "Roaming"
+    roaming.mkdir(parents=True)
+    target = roaming / "microclaw" / "safety_config.yaml"
+    if existing:
+        target.parent.mkdir()
+    monkeypatch.setattr(setup_tools.paths, "default_safety_config", lambda: target)
+    confirm = MagicMock(return_value=True)
+    monkeypatch.setattr(setup_tools.tools, "CONFIRM_FN", confirm)
+
+    with pytest.raises(setup_tools.SetupRefusal, match=r"redirected.*install\.bat"):
+        setup_tools.write_security_config(ctrl, None)
+    assert confirm.call_count == (0 if existing else 1)
+    assert target.parent.exists() == existing
+    assert list(roaming.rglob("*")) == ([target.parent] if existing else [])
+    assert not ctrl._microclaw_setup_write_capability.consumed
+
+
 def test_setup_write_is_in_flight_for_the_whole_write_path(monkeypatch):
     ctrl = types.SimpleNamespace(
         _microclaw_setup_write_capability=setup_tools.SetupWriteCapability(True)
