@@ -29,7 +29,10 @@ to standalone Pycro-Manager scripts for re-use outside of the agent.
 User (natural language) → Agent → Tools → Safety Guard → Microscope Controller → PM ZMQ → MM GUI
 ```
 
-- **Agent**: `claude-opus-5-5` via Anthropic API with tool use and prompt caching.
+- **Agent**: `claude-opus-5-5` via Anthropic API with tool use and prompt caching,
+  or a local model. With a Claude subscription, Claude Desktop can be the agent
+  instead: Microclaw runs as its MCP server (experimental, see
+  [Using Microclaw from Claude Desktop](docs/claude-desktop.md)).
 - **Safety**: User-defined `safety_config.yaml` enforced as a hard gate before every hardware call. The AI cannot override these limits.
 - **Backend**: Pycro-Manager (ZMQ on port 4827). Open Micro-Manager normally. Microclaw connects to the running instance.
 
@@ -41,6 +44,7 @@ User (natural language) → Agent → Tools → Safety Guard → Microscope Cont
 | [Using Microclaw](docs/using-microclaw.md) | What a session is, what leaves the machine, skills, hooks, compiling a session to a standalone script |
 | [Safety configuration](docs/safety-config.md) | The `safety_config.yaml` schema, every gate, and what a section's absence means |
 | [The browser GUI](docs/browser-gui.md) | The chat interface, the desktop shortcut, API keys, remote access |
+| [Using Microclaw from Claude Desktop](docs/claude-desktop.md) | Driving the microscope with a Claude subscription instead of an API key: connecting, setup, confirmation cards, long runs |
 | [Using a local model](docs/local-llm-model.md) | Serving a model with llama.cpp, the settings Microclaw needs, what to expect, troubleshooting, models tested |
 | [CLI reference](docs/cli-reference.md) | Flags and subcommands, the history viewer, where files live |
 | [Publishing a skill package](docs/publishing-skill-packages.md) | Ship your own skill or analysis worker from your own repository: manifest, locks, worker protocol, signing |
@@ -66,7 +70,11 @@ You do not need Python; the installer brings its own.
    pycro-manager server on port 4827**. The installer checks the bridge, then
    opens restricted setup in your browser, where you record this rig's security
    bounds. You will need an Anthropic API key from console.anthropic.com.
-5. Double-click the **Microclaw** icon.
+   **With only a Claude subscription**, close that window instead, then quit
+   and reopen Claude Desktop and ask it in Chat to set up Microclaw — see
+   [Using Microclaw from Claude Desktop](docs/claude-desktop.md).
+5. Double-click the **Microclaw** icon, or use Microclaw from Claude Desktop,
+   where the installer has already registered it.
 
 **When you are finished, press Ctrl+C in the console window to stop the server.**
 Closing the browser tab stops nothing: the server keeps running, keeps its

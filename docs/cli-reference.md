@@ -17,6 +17,16 @@ by the full path on a managed Windows install (see
 | `--setup-write-security-config` | off | Permit one confirmed write of setup security bounds. Valid only with `serve`, only on a loopback bind, and never together with `--safety-config`. |
 | `--no-update-check` | off | Skip this launch's [update check](install-windows.md#automatic-updates). `MICROCLAW_UPDATE_CHECK=0` does the same permanently. Neither affects a source install, which never checks. |
 
+## Claude Desktop (MCP)
+
+| Command | Purpose |
+|---|---|
+| `mcp` | Run Microclaw as an MCP server over stdio. Claude Desktop starts this itself; you do not run it by hand. |
+| `register-mcp` | Register a managed install with Claude Desktop, and with Claude Code if `claude` is on `PATH`. `install.bat` runs it for you. Quit and reopen Desktop afterwards. |
+| `register-mcp --remove` | Remove that registration. |
+
+See [Using Microclaw from Claude Desktop](claude-desktop.md).
+
 `check-bridge` takes one flag of its own, `--bridge-timeout SECONDS` (default 5),
 which bounds the handshake it waits on.
 
@@ -47,6 +57,7 @@ default.
 | Saved conversations | `*_microclaw_history.jsonl`, in the folder Microclaw ran from |
 | Confirmation audit | `*_microclaw_confirmations.jsonl`, beside the history |
 | Token usage and acquisition diagnostics | `*_microclaw_usage.jsonl` and `*_microclaw_acquisitions.jsonl`, beside the history |
+| Claude Desktop confirmation and acquisition records | `%LOCALAPPDATA%\microclaw\mcp` |
 | Registered hooks + their manifest | `~/.microclaw/hooks` (`%USERPROFILE%\.microclaw\hooks`) |
 
 On macOS and Linux, substitute `~/.config/microclaw` and `~/.local/share/microclaw`.
