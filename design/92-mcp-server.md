@@ -514,6 +514,35 @@ I4 2.2 s, and only I3 failing, from the scoring defect.
   - **Afterwards** the gate checks that no restored file names the evidence
     folder (design/58's rule).
 
+**Gate, demo machine, 2026-12-04: passed** (PR #69; pin `c04cbbd`). Every
+phase passed on one trip with no gate fix. S2 and R6 NOT EXERCISED (no `claude`
+on PATH). Measured, spawn → `initialize` / full `tools/list` (90 tools):
+
+| Start | initialize | tools/list |
+|---|---|---|
+| cycle 1 cold | 4.65 s | 5.18 s |
+| cycle 1 warm | 3.36 s | 4.04 s |
+| cycle 2 cold (importtime on) | 3.52 s | 3.70 s |
+| cycle 2 warm | 3.76 s | 4.03 s |
+
+- Installs into an empty tree took 25.7 s (two downloads) and 10.0 s. Bytecode
+  compilation of 7,824 files was 4.6 s and 2.7 s of that.
+- **R168 closed.** A first start through `install.bat` is about 5 s, not
+  120 s. 92a's `.venv-92a` was built with `uv pip install` and no
+  `--compile-bytecode`, unlike `install.bat:251` and `updates.py:514`, so its
+  first start compiled the dependency tree while importing. That is the likely
+  cause but it is not measured: no run here omitted the compile.
+- G1: Desktop connected on its first launch. Its two servers wrote
+  `server_start` 23 s and 28 s after the run ended. After restore, Desktop's
+  relaunch went from spawn to `server_start` in about 6.5 s and 4.6 s.
+- D1's PIDs do not match D2's, and that is expected: two live servers, two
+  `server_start` records since the run, no others. Each server is **three**
+  processes: `microclaw.exe`, the venv's `python.exe` trampoline, and the base
+  uv interpreter, whose PID `server_start` records. D1 lists only processes
+  under the install tree. 92c's "two processes" missed the third.
+- G2: the model said "I'll … grab an image" before it read the state, and
+  snapped (R172).
+
 **92f — setup through Claude Desktop.** Owns R175. Today a fresh machine needs
 an API key once, for setup, even if the person only uses Desktop. A Claude
 subscription is much easier to get than an API key, so 92f lets `microclaw mcp`
@@ -634,5 +663,5 @@ checks serve's export gates use. The acquisition is emitted and runs **once**.
 | 92b | `design92/92b-lifecycle` | `e55727e` | #67 | demo gate passed 2026-12-03 (round 2, pin `1f27f8c`); R169–R174 opened |
 | 92c | `design92/92c-install` | `a66bd24` | #68 | demo gate passed 2026-12-03 (one trip, pin `8d7c082`, gate `a712ccf`); R167 closed; R168, R169 narrowed; R175 opened; install.bat registers automatically (operator, 2026-12-03) |
 | 92d | — | — | — | after 92f (operator, 2026-12-03): export over MCP; refuses until then |
-| 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | started 2026-12-03; R168 (cold first start), gate only; gate `c04cbbd` pushed, demo gate owed |
+| 92e | `design92/92e-fresh-install` | `544bc8f` | #69 | demo gate passed 2026-12-04 (one trip, pin `c04cbbd`, no gate fix); R168 closed (first start ~5 s); R172 n+1 |
 | 92f | — | — | — | planned 2026-12-03, reviewed by Codex 2026-12-03; after 92e, before 92d (operator); owns R175, opened R176 |

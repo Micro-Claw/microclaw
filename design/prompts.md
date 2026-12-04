@@ -12153,3 +12153,20 @@ operator's own run is the evidence. Name which file is which in the record.
 
 **Counts.** One trip, every phase passed after two gate fixes made on the
 machine (`41f16bb`, `a712ccf`). No product defect. R175 (installer API-key prompt) opened from review.
+
+## design/92 block 92e — fresh-install gate (R168; PR #69)
+
+**A slow start found through a hand-built venv says nothing about the
+installer until the installer is timed.** R168 came from `.venv-92a`, made with
+`uv pip install` and no `--compile-bytecode`. `install.bat` and the updater both
+compile. Through the shipped path the first start was ~5 s. Before opening a row
+about "a new install", check that the subject was built the way an install is.
+
+**A PID mismatch between two limbs can be the process tree, not a defect.** The
+venv's `python.exe` is a trampoline that starts the base uv interpreter, and
+`server_start` records the grandchild's PID. D1 lists only processes under the
+install tree, so no PID matched. Counting settled it: two live servers, two
+records since the run. 92c's "each server is two processes" was one short.
+
+**Counts.** One trip, every phase passed, no gate fix. R168 closed; R172 seen a
+third time.

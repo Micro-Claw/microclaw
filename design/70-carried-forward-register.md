@@ -275,7 +275,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R157` | [On a slowed demo machine, a disk-following package moves MDA frames onto a ~21 ms gap](#r157) | MEDIUM | SMALL |  |
 | `R166` | [A second empty local reply leaves the turn with no answer](#r166) | MEDIUM | SMALL |  |
 | ~~`R167`~~ | ~~[Under MCP, a relative output path resolves against Desktop's working directory](#r167)~~ | — | — | **CLOSED 2026-12-03 by `design/92` 92c (PR #68)** |
-| `R168` | [A new install's first `microclaw mcp` start took more than 120 s to answer](#r168) | MEDIUM | SMALL |  |
+| ~~`R168`~~ | ~~[A new install's first `microclaw mcp` start took more than 120 s to answer](#r168)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92e (PR #69)** |
 | `R169` | [Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes](#r169) | MEDIUM | MEDIUM |  |
 | `R172` | [Asked what is on the microscope, the model took a snapshot nobody requested](#r172) | MEDIUM | SMALL |  |
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
@@ -3549,6 +3549,7 @@ the model" as the actual blast radius.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92a demo gate, PR #66, scored from artifacts 2026-12-02.
 - **92c gate, 2026-12-03** — first start after `install.bat` 2.2 s, second 2.1 s, and Desktop connected first time. But that install was an upgrade that reused the environment, so only the reinstalled package was cold. A brand-new venv's first start is still unmeasured. Settle it with a demo-machine install into an empty `%LOCALAPPDATA%\microclaw`.
+- **Status** — **CLOSED 2026-12-04 by 92e (PR #69).** Two installs into an empty tree, each started the way Desktop starts it: spawn → full `tools/list` 5.18 s and 3.70 s cold, 4.04 s and 4.03 s warm. Desktop connected on its first launch. Likely cause of 92a's 120 s, not measured: `.venv-92a` was built without `--compile-bytecode`, which `install.bat` and the updater both pass (7,824 files, 4.6 s). The case would recur only for a developer venv built the same way.
 
 ### R169 — Quitting Claude Desktop kills `microclaw mcp` mid-acquisition, so nothing after the run executes
 
@@ -3592,10 +3593,11 @@ the model" as the actual blast radius.
 - **Why it matters** — a snap is an exposure. On the demo camera it is free; on a sample it is an unrequested dose, the same class as R27 (live view started unprompted).
 - **What a fix would look like** — check whether the host prompt's guidance against unrequested exposure (R27's) reaches the model under MCP via `microclaw_start`; replay the opening on recorded payloads before changing wording.
 - **Where** — DEMO.
-- **Importance** — MEDIUM: n=2, a dose class.
+- **Importance** — MEDIUM: n=3 snaps in three gates, a dose class.
 - **Effort** — SMALL
 - **Provenance** — `design/92` 92b demo gate, PR #67, scored from artifacts 2026-12-03.
 - **92c gate G2, 2026-12-03** — the same opening, the same snap. The model justified it in its reply ("This rig runs Micro-Manager's demo configuration, so a snap can't harm a sample"), so it reasoned about dose and decided on its own. Desktop also showed no tool-permission prompt (granted per server name by earlier gates), so nothing stood between the question and the exposure. On a fresh Desktop the first prompt is the only stop, and after "Always allow" there is none.
+- **92e gate G2, 2026-12-04** — the same opening, the same snap, the third gate running (92b, 92c, 92e). This time the model announced it before reading any state ("I'll check the microscope's current state and grab an image"), so the decision preceded anything it could have weighed. The reply then reported SNR ≈ 0.95 on the demo pattern.
 
 ### R173 — The model wrote `confirmed_by: operator` into a knowledge entry nobody had confirmed
 
