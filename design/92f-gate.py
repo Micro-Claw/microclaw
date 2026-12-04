@@ -5,6 +5,7 @@ per limb (PASS / FAIL / NOT EXERCISED / MEASURED) and exits nonzero unless every
 scored limb passed.
 
   python design/92f-gate.py aside   --out <dir>   # Desktop QUIT: set %APPDATA%\\microclaw aside
+  python design/92f-gate.py refused --out <dir>   # after the setup with no folder: nothing written anywhere
   python design/92f-gate.py check   --out <dir>   # after the Chat setup: where did the write land?
   python design/92f-gate.py restore --out <dir>   # Desktop QUIT: put the original folder back
 
@@ -14,6 +15,11 @@ MSIX package, and its own config lives under
 desktop_config_paths). A server Desktop starts may have its %APPDATA% writes
 redirected there. 92f is the first block whose Desktop-launched server CREATES
 a file in %APPDATA%, so `check` looks for the file in both places.
+
+Round 1 (2026-12-04) measured it: a folder new to the package is redirected; one
+created outside the package first is not (design/70 R178). Round 2 has the
+installer create the folder and the write refuse a package target, so `refused`
+scores the refusal with the folder removed and `check` the write with it back.
 
 `--appdata`, `--local` and `--server` exist for the selftest only.
 """
@@ -57,6 +63,20 @@ def package_copies(local: Path) -> list[Path]:
     return sorted((local / "Packages").glob(f"Claude_*/LocalCache/Roaming/microclaw/{CONFIG}"))
 
 
+def package_folders(local: Path) -> list[Path]:
+    """Any microclaw folder in Desktop's package, empty or not: round 2 must create none."""
+    return sorted((local / "Packages").glob("Claude_*/LocalCache/Roaming/microclaw"))
+
+
+def setup_decisions(out: Path, local: Path) -> list[dict]:
+    since = (out / "aside-manifest.json").stat().st_mtime
+    decisions = []
+    for path in sorted((local / "microclaw" / "mcp").glob("*/*_microclaw_confirmations.jsonl")):
+        if path.stat().st_mtime >= since:
+            decisions += [r for r in gate92c.records(path) if r.get("kind") == "setup-security-config"]
+    return decisions
+
+
 def desktop_running(args) -> bool | None:
     if args.selftest:
         return False
@@ -96,8 +116,8 @@ def phase_aside(args, out: Path, appdata: Path, local: Path) -> None:
              f"{result.classification}: the gate restores this file, so it must be good")
         return
     limb("A3 the original bounds are reviewed and valid", "PASS", str(live / CONFIG))
-    stray = package_copies(local)
-    limb("A4 no microclaw bounds inside Desktop's package yet", "FAIL" if stray else "PASS",
+    stray = package_folders(local)
+    limb("A4 no microclaw folder inside Desktop's package yet", "FAIL" if stray else "PASS",
          f"{[str(p) for p in stray]}: move them aside by hand first" if stray else "")
     if stray:
         return
@@ -118,6 +138,25 @@ def z_of(text: str) -> float | None:
     return float(found.group(1)) if found else None
 
 
+def phase_refused(args, out: Path, appdata: Path, local: Path) -> None:
+    folder = appdata / "microclaw"
+    if not (appdata / ASIDE).exists():
+        limb("F0 the gate set the original folder aside", "FAIL", "run `aside` first")
+        return
+    limb("F1 nothing was left at the real path", "FAIL" if folder.exists() else "PASS",
+         f"{sorted(manifest(folder))} in {folder}" if folder.exists() else "")
+    stray = package_folders(local)
+    limb("F2 nothing was left in Desktop's package", "FAIL" if stray else "PASS",
+         f"{[str(p) for p in stray]}" if stray else "")
+    decisions = setup_decisions(out, local)
+    gate92c.save(out, "refused-setup-decisions.json", decisions)
+    approved = [r for r in decisions if r.get("decision") == "approved"]
+    # Approval is what reaches the refusal: a declined or expired card proves nothing here.
+    limb("F3 the refused write had been approved, by the card connection",
+         "PASS" if len(approved) == 1 and approved[0].get("identity") == "claude-ai" else "NOT EXERCISED",
+         f"{len(approved)} approved; decisions {[r.get('decision') for r in decisions]}")
+
+
 def phase_check(args, out: Path, appdata: Path, local: Path) -> None:
     folder = appdata / "microclaw"
     real = folder / CONFIG
@@ -134,8 +173,9 @@ def phase_check(args, out: Path, appdata: Path, local: Path) -> None:
     })
     limb("K1 the bounds are at the real %APPDATA%\\microclaw path", "PASS" if real.is_file() else "FAIL",
          str(real))
-    limb("K2 no copy was redirected into Desktop's package", "FAIL" if stray else "PASS",
-         f"{[str(p) for p in stray]}" if stray else "")
+    folders = package_folders(local)
+    limb("K2 nothing was redirected into Desktop's package", "FAIL" if folders else "PASS",
+         f"{[str(p) for p in folders]}" if folders else "")
     source = real if real.is_file() else (stray[0] if stray else None)
     if source is None:
         limb("K3 the written bounds load through the real loader", "NOT EXERCISED", "no file anywhere")
@@ -149,19 +189,16 @@ def phase_check(args, out: Path, appdata: Path, local: Path) -> None:
         ok = result.can_start_live_validation and "reviewed: true" in text
         limb("K3 the written bounds load through the real loader", "PASS" if ok else "FAIL",
              f"{result.classification}; {len(text)} bytes; from {source}")
-    leftovers = sorted(folder.glob(f".{CONFIG}.*.tmp")) if folder.exists() else []
+    leftovers = [p for f in [folder, *folders] if f.exists() for p in sorted(f.glob(f".{CONFIG}.*.tmp"))]
     limb("K4 no temporary file is left beside it", "FAIL" if leftovers else "PASS",
          f"{[p.name for p in leftovers]}" if leftovers else "")
 
-    since = (out / "aside-manifest.json").stat().st_mtime
-    decisions = []
-    for path in sorted((local / "microclaw" / "mcp").glob("*/*_microclaw_confirmations.jsonl")):
-        if path.stat().st_mtime >= since:
-            decisions += [r for r in gate92c.records(path) if r.get("kind") == "setup-security-config"]
+    decisions = setup_decisions(out, local)
     gate92c.save(out, "check-setup-decisions.json", decisions)
     approved = [r for r in decisions if r.get("decision") == "approved"]
-    limb("K5 exactly one setup write was approved, by the card connection",
-         "PASS" if len(approved) == 1 and approved[0].get("identity") == "claude-ai" else "FAIL",
+    # Two: the write refused for its missing folder (step 4), then the one that published (step 5).
+    limb("K5 two setup writes were approved, both by the card connection",
+         "PASS" if len(approved) == 2 and all(r.get("identity") == "claude-ai" for r in approved) else "FAIL",
          f"{len(approved)} approved; identities {[r.get('identity') for r in approved]}")
     code = [r for r in decisions if "Code tab" in str(r.get("decision"))]
     limb("K6 the Code tab's setup write was declined", "PASS" if code else "FAIL",
@@ -203,10 +240,10 @@ def phase_restore(args, out: Path, appdata: Path, local: Path) -> None:
     if live.exists():
         shutil.copytree(live, after / "microclaw", dirs_exist_ok=True)
         shutil.rmtree(live)
-    for stray in package_copies(local):
-        target = after / "package" / stray.parent.parent.parent.parent.name
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(stray), target / CONFIG)
+    for stray in package_folders(local):
+        target = after / "package" / stray.parent.parent.parent.name
+        shutil.copytree(stray, target, dirs_exist_ok=True)
+        shutil.rmtree(stray)
     limb("R1 the gate's folder and any package copy moved into the evidence", "PASS",
          str(after) if after.exists() else "there was nothing to move")
     aside.rename(live)
@@ -215,8 +252,8 @@ def phase_restore(args, out: Path, appdata: Path, local: Path) -> None:
     changed = sorted(k for k in expected.keys() | current.keys() if expected.get(k) != current.get(k))
     limb("R2 the original folder is back byte for byte", "FAIL" if changed else "PASS",
          f"differs: {changed}" if changed else f"{len(current)} files")
-    left = package_copies(local)
-    limb("R3 no microclaw bounds remain inside Desktop's package", "FAIL" if left else "PASS",
+    left = package_folders(local)
+    limb("R3 no microclaw folder remains inside Desktop's package", "FAIL" if left else "PASS",
          f"{[str(p) for p in left]}" if left else "")
     store = local / "microclaw" / "mcp"
     if store.exists():
@@ -224,7 +261,7 @@ def phase_restore(args, out: Path, appdata: Path, local: Path) -> None:
                         ignore=shutil.ignore_patterns("*.png", "*.tif"))
 
 
-PHASES = {"aside": phase_aside, "check": phase_check, "restore": phase_restore}
+PHASES = {"aside": phase_aside, "refused": phase_refused, "check": phase_check, "restore": phase_restore}
 
 
 def main() -> int:

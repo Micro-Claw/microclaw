@@ -5,8 +5,9 @@
 The bounds file is written by the product's own setup code, the audit records by
 the product's own confirmation_record/AuditLog, and the Code-tab decision is the
 product's constant, so the gate is checked against what the server writes rather
-than what the gate expects. Two controls must fail: a write redirected into
-Desktop's package (K1, K2) and a server that lets the out-of-bounds move through (K8).
+than what the gate expects. Three controls must fail: a write redirected into
+Desktop's package (K1, K2), a refusal that left a package folder behind (F2), and
+a server that lets the out-of-bounds move through (K8).
 """
 
 from __future__ import annotations
@@ -92,17 +93,30 @@ def fixture(redirect: bool) -> Path:
     return tmp
 
 
-def desktop_setup(tmp: Path, redirect: bool) -> None:
-    """What the Chat setup leaves behind: the bounds, and the card decisions."""
-    roaming = (tmp / "local" / "Packages" / "Claude_test" / "LocalCache" / "Roaming"
-               if redirect else tmp / "roaming")
-    (roaming / "microclaw").mkdir(parents=True, exist_ok=True)
-    (roaming / "microclaw" / "safety_config.yaml").write_text(bounds(), encoding="utf-8")
+PACKAGE = ("local", "Packages", "Claude_test", "LocalCache", "Roaming")
+
+
+def decide(tmp: Path, *decisions: tuple[str, str]) -> None:
     log = AuditLog(tmp / "local" / "microclaw" / "mcp" / "key" / "x_microclaw_confirmations.jsonl")
-    for decision, identity in ((CODE_TAB, "local-agent-mode-microclaw"), ("approved", CARD_CLIENT)):
+    for decision, identity in decisions:
         log.append(confirmation_record(summary="Write these reviewed security bounds?",
                                        kind="setup-security-config", subject=None,
                                        decision=decision, confirmation_id="c", identity=identity))
+
+
+def refused_setup(tmp: Path, leave_package_folder: bool) -> None:
+    """Steps 3-4: the Code-tab decline, then an approved write refused for its missing folder."""
+    decide(tmp, (CODE_TAB, "local-agent-mode-microclaw"), ("approved", CARD_CLIENT))
+    if leave_package_folder:
+        tmp.joinpath(*PACKAGE, "microclaw").mkdir(parents=True)
+
+
+def desktop_setup(tmp: Path, redirect: bool) -> None:
+    """Step 5: the approved write that publishes, into the real folder or the package."""
+    roaming = tmp.joinpath(*PACKAGE) if redirect else tmp / "roaming"
+    (roaming / "microclaw").mkdir(parents=True, exist_ok=True)
+    (roaming / "microclaw" / "safety_config.yaml").write_text(bounds(), encoding="utf-8")
+    decide(tmp, ("approved", CARD_CLIENT))
 
 
 def main() -> int:
@@ -112,6 +126,10 @@ def main() -> int:
     got = run(tmp, "aside")
     want = {"A1": "PASS", "A2": "PASS", "A3": "PASS", "A4": "PASS", "A5": "PASS", "exit": "zero"}
     wrong["aside"] = {k: (v, got.get(k)) for k, v in want.items() if got.get(k) != v}
+    refused_setup(tmp, leave_package_folder=False)
+    got = run(tmp, "refused")
+    want = {"F1": "PASS", "F2": "PASS", "F3": "PASS", "exit": "zero"}
+    wrong["refused"] = {k: (v, got.get(k)) for k, v in want.items() if got.get(k) != v}
     desktop_setup(tmp, redirect=False)
     got = run(tmp, "check", "refuses")
     want = {f"K{i}": "PASS" for i in range(1, 10)} | {"exit": "zero"}
@@ -127,6 +145,11 @@ def main() -> int:
 
     redirected = fixture(redirect=True)
     run(redirected, "aside")
+    refused_setup(redirected, leave_package_folder=True)
+    got = run(redirected, "refused")
+    want = {"F2": "FAIL", "exit": "nonzero"}
+    wrong["control: refusal left a package folder"] = {
+        k: (v, got.get(k)) for k, v in want.items() if got.get(k) != v}
     desktop_setup(redirected, redirect=True)
     got = run(redirected, "check", "refuses")
     want = {"K1": "FAIL", "K2": "FAIL", "K3": "PASS", "K7": "NOT EXERCISED", "exit": "nonzero"}
@@ -135,6 +158,10 @@ def main() -> int:
     want = {"R2": "PASS", "R3": "PASS", "exit": "zero"}
     wrong["control: restore removes the package copy"] = {
         k: (v, got.get(k)) for k, v in want.items() if got.get(k) != v}
+    if redirected.joinpath(*PACKAGE, "microclaw").exists():
+        wrong["control: restore removes the package copy"]["package folder"] = ("gone", "present")
+    if not (redirected / "evidence" / "appdata-after" / "package" / "Claude_test" / "safety_config.yaml").is_file():
+        wrong["control: restore removes the package copy"]["evidence copy"] = ("present", "missing")
 
     wrong = {k: v for k, v in wrong.items() if v}
     print(f"fixtures {tmp} {redirected}")
