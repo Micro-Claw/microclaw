@@ -266,8 +266,7 @@ and owed to a rig with triggered illumination (M2). They are never inferred.
   runs (D2). P2a alone cannot settle this.
 - **c.** Cancellation and a short run: observed count, coverage and the
   `partial` report (D8).
-- **Controls:** rerun the R157 spike as a cadence control, and take the
-  entry and exit `Channel` read-back.
+- **Controls:** take the entry and exit `Channel` read-back.
 
 ## Blocks
 
@@ -276,6 +275,16 @@ and owed to a rig with triggered illumination (M2). They are never inferred.
 | **93-P** | P1, P2 | demo machine, operator-run; findings folded into this note |
 | **93a** | D1–D7, D9, D10 on the pycro-manager tools: helper, validation order, plans, ledger, disclosures, refusals, emitters, record translation, descriptions | Tests **exec** emitted scripts built from real session-record shapes (including a recorded `channel`) against bridge-shaped fakes, through refusal as well as dispatch. Also: ledger charges under mixed exposure, full and partial; hook/capability refusal parameterized over `HOOK_CAPABILITY_ARGS` × every tool, asserting no move or exposure write happened; refusal of a geometry-changing preset before the first move; a one-channel control for every assertion. Demo gate: a 2-channel z-stack at 2 positions, one dataset per acquisition group with a `channel` axis, exported script re-run. |
 | **93b** | D8, D9, D10 on `run_mda` | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
+
+**93-P scope note:** the probes score correctness of channel switching and
+bridge shapes, not cadence. Durations are recorded for the reader, and no limb
+is scored on them, so the R157 control is not needed and is dropped.
+
+### Run ledger
+
+| Block | Branch | Start commit | PR | Status |
+|---|---|---|---|---|
+| 93-P | `design93/93p-probes` | `5590eb7` | — | implementation (Codex) |
 
 93a and 93b are independent after 93-P, and their gates can share one demo
 session. **R71** is scored there on whether the opened dataset gives named
