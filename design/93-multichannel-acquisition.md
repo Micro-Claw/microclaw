@@ -1,7 +1,10 @@
 # design/93 — More than one channel in one acquisition
 
-**Status:** draft, 2026-12-11. Coordinator of its own blocks (CLAUDE.md block
-workflow). Start commit `9c87c97`.
+**Status:** draft r2, 2026-12-11. Coordinator of its own blocks (CLAUDE.md
+block workflow). Start commit `9c87c97`. r1 was reviewed by Codex at `5f32a44`.
+Its fourteen findings are folded in below, and the bytecode claims they
+depended on were rechecked with `javap`. D1 and D2 are operator decisions
+(2026-12-11).
 
 ## Problem
 
@@ -11,195 +14,281 @@ channel, and `run_mda` takes none:
 
 | Tool | Channel today | Where |
 |---|---|---|
-| `run_zstack`, `run_timelapse` | `channel: str`, mapped to `channels=[channel]` | `_build_acquisition_events`, `tools.py:4631` |
-| `run_multiposition_acquisition` | `protocol_params.channel: str` (shared `_PROTOCOL_PARAMS_SCHEMA`, four tools) | `tools_schema.py:44` |
-| `run_mda` | none; the builder hard-codes `use_channels=False`, and the schema has `additionalProperties: false` | `_build_mda_settings`, `tools.py:12134` |
+| `run_zstack`, `run_timelapse` | `channel: str` → `channels=[channel]` | `_build_acquisition_events`, `tools.py:4631` |
+| `run_multiposition_acquisition`, `run_tile_acquisition`, `run_multiposition_with_autofocus`, `run_adaptive_survey` | `protocol_params.channel: str` (shared `_PROTOCOL_PARAMS_SCHEMA`) | `tools_schema.py:44`, validated in `_protocol_shape_kwargs` `tools.py:7813` |
+| `run_mda` | none; the builder hard-codes `use_channels=False` | `_build_mda_settings`, `tools.py:12134` |
 
-Today the workaround is one call per channel. That gives one dataset per channel
-per position, a full z-stack or movie on each channel before the next starts, and
-a channel wheel that turns once per call instead of once per plane. `_check_acquisition_channel`'s
-own refusal text already tells the agent to do this ("once per channel if the run needs
-more than one"). design/88 listed "typed channels … on the settings route" under
-*Not now*, and this note takes up that row.
+The workaround today is one call per channel, which gives one dataset per
+channel per position and a full stack or movie on each channel before the next
+starts. design/88 listed "typed channels … on the settings route" under *Not
+now*, and this note takes up that row.
 
-Goal: both tools accept several channels when asked, written to **one** dataset
-with a `channel` axis. That dataset must keep exporting to a standalone script.
+**Goal:** both tool families accept several channels when asked, written to
+**one dataset per acquisition group** with a `channel` axis, with standalone
+export intact. **One channel stays the common case** (operator, 2026-12-11).
+A one-element `channels` list must behave exactly as `channel` does today: the
+same events, plan, dose, disclosures, export and timing. Every test below has a
+one-channel control.
 
-## What the engine does with a channel switch (read 2026-12-11)
+## Engine facts (javap, 2026-12-11)
 
-Read off `AcqEngJ-0.39.4.jar` (Micro-Manager 2.0.3-20260625, this laptop) with
-`javap -p -c`, `Engine.isSequencable`, in addition to contracts 1 and 3 and
-design/89 fact 4:
+These were read from `AcqEngJ-0.39.4.jar` and `MMJ_.jar` (Micro-Manager
+2.0.3-20260625, this laptop), and add to contracts 1 and 3 and design/89
+fact 4.
 
-1. **Two consecutive events with different config presets batch only if every
-   differing setting is sequenceable.** For each setting whose value differs,
-   the engine calls `core.isPropertySequenceable(device, property)`. If any one
-   is not, the pair does not batch. If all are, the pair batches subject to
-   `getPropertySequenceMaxLength`. This is design/89 fact 4 seen from the
-   channel side.
-2. **Different exposures batch only if `isExposureSequenceable(camera)`**, and
-   then within `getExposureSequenceMaxLength`.
-3. **Frames of one time point share a deadline.** `multi_d_acquisition_events`
-   stamps `min_start_time` from the time index, so every channel at time *t*
-   gets the same truncated millisecond. Contract 1's predicate
-   (`_refuse_sequenced_time_axis`, `_single_run_timing`) iterates over the
-   **time index only**. With more than one channel, it misses the pairs inside
-   one time point, which share a deadline and batch whenever fact 1 allows it.
-
-Consequences:
-
-- On a rig whose channel presets switch state devices (filter wheels, the demo
-  config's `Dichroic`/`Emission`/`Excitation`, assumed not sequenceable and to
-  be measured), a zero-interval multi-channel run is **not** one burst. It
-  breaks at every channel switch, and software applies each preset.
-- On a rig with triggered, sequenceable illumination, the same request **is**
-  one hardware-sequenced burst, and the device steps through the presets on
-  each trigger.
-- `timelapse`'s `hardware_sequenced_burst=(interval_s == 0 and n_frames > 1)`
-  (`tools.py:5679`) feeds the "one hardware-sequenced burst of N frames, Stop
-  cannot be relied on" disclosure (`tools.py:3080`). With channels that
-  sentence is true on the second kind of rig and false on the first.
+1. **`Engine.isSequencable(List<Event> batch, Event next, int newSeqLength)`
+   decides batching on far more than channel.** It covers config presets,
+   where every differing setting must be `isPropertySequenceable` and within
+   `getPropertySequenceMaxLength`; Z, XY and named stages; and exposure
+   (`isExposureSequenceable`, max length). It compares deadlines only between
+   different time indices. A plan-time model of all of that would be a second
+   engine, and an incomplete one.
+2. **All channels of one time point share a deadline.** `multi_d_acquisition_events`
+   stamps `min_start_time` from the time index. Contract 1's predicate
+   (`_refuse_sequenced_time_axis`, `_single_run_timing`, `tools.py:5453`)
+   iterates over the time index only, so it cannot see pairs inside a time
+   point. Whether those pairs batch is rig-dependent:
+   - filter-wheel and state-device presets don't batch;
+   - triggered, sequenceable illumination does.
+3. **`ChannelSpec$Builder()` defaults:** `exposure = 10.0`, `doZStack = true`,
+   `useChannel = true`, `color = Color.gray`, `zOffset = 0`,
+   `skipFactorFrame = 0`, and empty strings for `channelGroup`, `config` and
+   `camera`. **An MDA channel built without an explicit exposure runs at
+   10 ms, silently.** Always set it.
+4. **The MDA's slice/channel order is decided by `AcquisitionWrapperEngine`
+   switching on `acqOrderMode`, which rewrites `slicesFirst`/`timeFirst`**
+   (review finding 11). Builder defaults establish neither the GUI's setting
+   nor the order that actually runs, and only a probe with Z enabled can.
 
 ## Decisions
 
-**D1 — Interface: `channels: list[str]`, replacing `channel`.** This applies
-to `run_zstack`, `run_timelapse` and `_PROTOCOL_PARAMS_SCHEMA`, which four tools share
-(`run_multiposition_acquisition`, `run_tile_acquisition`,
-`run_multiposition_with_autofocus`, `run_adaptive_survey`). A one-element list is today's behaviour. `exposure_ms`
-takes either one number, used for every channel, or a list the same length as
-`channels`. No compatibility shim for `channel`: there's no legacy anchoring,
-and a single-item list costs the caller two characters. *Operator decision
-needed: this is a public rename.*
-The alternative was `channels: [{"preset", "exposure_ms"}]`. It rules out a
-length mismatch, but it makes the common case, "DAPI and GFP", verbose for
-both agent and user. A length mismatch refuses at plan time instead.
+**D1 — `channels: list[str]` replaces `channel`** (operator, 2026-12-11).
 
-**D2 — Order: the channel is the innermost axis by default.** All channels at
-each plane, and all channels at each time point. This is Micro-Manager's own
-MDA default (`AcqOrderMode.TIME_POS_SLICE_CHANNEL = 0`, and the builder
-initialises `slicesFirst` and `timeFirst` to false; javap, 2026-12-11), so both tools agree with each other and
-with what a microscopist expects from the MDA dialog. It also means no
-misregistration between channels of one plane. pycro-manager's default
-(`"tpcz"`) is the opposite (one full stack per channel), so the event builder
-must pass `order` explicitly. The tile scan's contract (the engine default
-silently interleaves) applies here too. One optional boolean,
-`channels_first: bool = false`, gives a full stack per channel when the user
-asks for it (slow filter wheel, fixed sample). It maps to `"tpcz"` and, on the MDA
-side, to whichever of `slicesFirst`/`acqOrderMode` P2 shows produces a stack
-per channel. The flag's direction is not inferred from its name. It refuses with one channel or no z axis.
-*Operator decision needed: default and name.*
+- **Where:** `run_zstack`, `run_timelapse` and `_PROTOCOL_PARAMS_SCHEMA`.
+- **Exposure:** `exposure_ms` is one number for every channel, or a list the
+  same length as `channels`.
+- **Refused:** an empty list, duplicate presets, an exposure list without
+  `channels`, a length mismatch, and non-finite or non-positive exposures.
+- **Omitted:** `channels` omitted means no channel axis, as today.
+  `exposure_ms` omitted keeps today's meaning, the current core exposure for
+  every event, and the dispatched events must match that.
+- **Out of scope:** the survey's deferred `acquire_on_hit.channel` and its
+  search switch (`tools.py:10132`) stay scalar. That phase remains
+  single-channel.
+- **Recorded sessions:** they still say `channel`, and the exporter reads
+  params verbatim (`tools.py:1022`). Translate `channel: x` to
+  `channels: [x]` once, at the record boundary, which is cheaper than a
+  refusal and is not a shim in live code.
+- **Also update:** the nested-key hints (`tools.py:12937`), the protocol and
+  export fixtures, the SMLM skill's call example (`skills/smlm/SKILL.md:263`),
+  and `_check_acquisition_channel`'s refusal text. Its "once per channel"
+  advice stays, but only for rigs whose channels don't come from MM's
+  `Channel` group, which is what that refusal is about.
 
-**D3 — One channel-shape helper, called live and by the exporter.** Five places
-build the same `channel_group`/`channels`/`channel_exposures_ms` dict today:
-`_build_acquisition_events`, `_emit_acquisition` (`tools.py:345`),
-`_emit_multiposition` (`:776`, `:952`) and `_emit_adaptive` (`:1907`,
-`:2026`). Fold them into one pure `_channel_shape(channels, exposure_ms,
-channels_first)`. It returns event-builder kwargs, and the emitters `repr` its
-output. Nothing new needs inlining into the script, and the live and exported
-paths can't diverge on order or exposure alignment.
+**D2 — The channel is the innermost axis by default, with one switch to
+reverse it** (operator, 2026-12-11).
 
-**D4 — Dose and plan come from each event's own exposure.** `plan_events`
-assumes one exposure per frame (`acquisition.py:133`), and `illuminated_ms` is
-`frames × exposure_ms_per_frame`. With 10 ms DAPI and 500 ms GFP, that
-under-counts dose and duration. Sum each event's `exposure` (falling back to
-`exposure_ms`, then to the core). Store `illuminated_ms` instead of deriving it,
-and keep `exposure_ms_per_frame` as the **maximum** for per-frame bounds.
-`guard.check_exposure` and `_check_acquisition_channel` run once per channel,
-before any hardware effect.
+- **Default:** all channels at each plane, then all channels at each time
+  point.
+- **`channels_first: bool = false`:** gives a full stack per channel. The
+  operator expects to choose this per experiment, so it is a first-class
+  argument, not a buried option. It refuses with fewer than two channels or
+  with no z axis.
+- **Order strings:** compose them explicitly and never rely on pycro-manager's
+  `"tpcz"` default.
+  - Channel-innermost is `"tpzc"`, or `"ptzc"` on position-outer routes.
+  - `channels_first` is `"tpcz"`, or `"ptcz"`.
+- **MDA side:** `channels_first` maps to whichever `acqOrderMode` P2b shows
+  actually produces a stack per channel. No ordering claim is made beyond
+  what the order means. Consecutive channels can still differ through drift.
 
-**D5 — The burst disclosure must be evaluated, not assumed.** Add a plan-time
-mirror of `isSequencable`'s config and exposure branches (facts 1 and 2): for
-each consecutive pair of presets, compare `core.get_config_data(group,
-preset)` settings and ask `is_property_sequenceable` for each difference. Also
-ask `is_exposure_sequenceable` when exposures differ. The result is one
-boolean per run, read once at plan time, never per frame. The burst disclosure
-uses it. It must be bridge-shaped: a `Configuration` is `size()`/`getSetting(i)`,
-not iterable (pyjavaz). If any read fails, the plan says *unknown* and keeps
-the disclosure. An enumeration that fails must say so, never "not a burst".
+**D3 — One pure channel-shape helper, used live and by the exporter.** Six
+sites build the `channel_group`/`channels`/`channel_exposures_ms` dict today:
 
-**D6 — v1 refuses a hook, a hook capability or `laser_slot` with more than one
-channel, at plan time and in the tool.** Two reasons:
+- `_build_acquisition_events`;
+- `_emit_acquisition` (`:345`);
+- `_emit_multiposition` (`:776`, `:952`);
+- `_emit_adaptive` (`:1907`, `:2026`).
 
-- Fact 3 means `_refuse_sequenced_time_axis` can't see the batches that matter.
-- Every hook strategy is written for a single-channel stream: focus feedback
-  would act twice per plane, and an intensity hook would compare GFP to DAPI.
+One `_channel_shape(channels, exposure_ms, channels_first)` returns the
+normalised channels, the per-channel exposures and the order. The emitters
+`repr` its output. Shared kwargs are **not** sufficient for export by
+themselves (finding 6): every emitted preflight, meaning exposure checks,
+`set_exposure`, plan and disk sizing, must consume the same normalised
+exposures and order as the live path.
 
-Contract 6 applies: the refusal goes in the tool, keyed on
-`HOOK_CAPABILITY_ARGS` and `hook_strategy`, so the multiposition hooked
-shared-dataset path (`_emit_multiposition :776`) and the unbounded `max_frames`
-successor (`tools.py:5612`, which clones **one** seed event) are both covered.
-`laser_slot` pre-flights a single EMU trigger slot and has no meaning for two.
-Hooks over channels become a register row: they need the predicate extended
-over (t, c) pairs plus a channel-aware hook contract.
+**D4 — Plans, dose and the ledger use each image's own exposure** (findings
+2 and 7).
 
-**D7 — `run_mda` builds `ChannelSpec`s.** `SequenceSettings.Builder` takes
-`useChannels`, `channelGroup` and `channels(ArrayList<ChannelSpec>)`.
-`ChannelSpec$Builder` has `channelGroup`, `config`, `exposure`, `useChannel`,
-`doZStack` and `zOffset` (javap, MMJ_.jar 2026-06-26). Settings gain `channels`
-and, per D1, a list-or-number `exposure_ms`.
+- **Plan:** `plan_events` computes illuminated time as the sum of each event's
+  `exposure`, falling back to `exposure_ms`, then to the core exposure.
+- **Duration:** an exposure-only clock, `t = max(t, deadline) + exposure` per
+  event in dispatch order. It is documented as excluding hardware overhead,
+  and it keeps the bounded-repetition case.
+- **Plan constructors to audit:** `plan_events`, `_plan_protocol_repetitions`
+  (`:7873`), `_plan_with_hook_dose` (`:8674`),
+  `_adaptive_timelapse_runtime_plan` (`:218`), fixed-position (`:9324`),
+  survey (`:9842`), and both MDA planners (live and `_emit_mda`).
+- **Supervision:** runtime and quiet-time supervision stay separate from dose.
+- **Ledger:** `Reservation.commit_frame()` charges the scalar
+  `plan.exposure_ms_per_frame` (`acquisition.py:87`, verified). Charging the
+  maximum while reserving the sum would disagree with the plan.
+  - **pycro-manager routes:** charge each saved image by its own
+    `axes.channel` exposure (`tools.py:4808`).
+  - **MDA:** accounts by increases in image count (`:12367`) and cannot tell
+    which channels finished. For a partial run it charges the **largest**
+    channel exposure per image, a conservative rule stated in the result.
+  - **Hooks:** extra hook exposures (`hooks.py:172`) keep their own charge.
+  - **Release:** on stop, release the unspent reservation by the same rule.
 
-What follows from that:
+**D5 — Disclose that batching is possible; don't predict it** (finding 1).
+r1 proposed a plan-time mirror of `isSequencable` (fact 1). It is dropped. With
+two or more channels and a time point whose channels share a deadline, the
+existing disclosure sink (`tools.py:3121`) says that the engine may batch
+images, including the channels within one time point, and that Stop may be
+delayed during a batch. At `interval_s == 0` with two or more channels, the
+existing "one hardware-sequenced burst" clause becomes "**may** run as one
+hardware-sequenced burst of N images" on rigs whose presets sequence. That is
+true on both kinds of rig, whereas "is" is false on a filter wheel. A
+one-channel run keeps today's wording exactly. The deadline
+predicate stays where software must act between exposures (D6).
 
-- `n_frames` stays the time-point count. Planned frames become
-  `n_frames × len(channels)`. `_supervise_mda`'s `frames_planned`,
-  `_mda_writer_complete`'s count and the disk preflight all move to the
-  product.
-- `_read_mda_settings` already reads channels back (`tools.py:12106`). Extend
-  it to read `config` and `channelGroup` too, so the consent summary names the
-  presets and not just exposures.
-- `_emit_mda` inlines `_build_mda_settings`, so the export follows with no
-  new emitter. Its frame count in `AcquisitionPlan` must use the product.
-- Slices and positions on `run_mda` stay *Not now*, as design/88 has them.
+**D6 — v1 refuses `hook_strategy` and every `HOOK_CAPABILITY_ARGS` capability
+when there are two or more channels, at each tool's entry and before any side
+effect** (finding 4).
 
-**Unchanged:**
+- **Why:** fact 2 means the deadline predicate cannot see the batches, and the
+  existing hook strategies were written for one image per event position.
+  - That is a v1 scope choice, not a claim that no hook could handle channels.
+  - An observation-only hook is a plausible first extension (register row).
+- **Before what:** the refusal runs before:
+  - log setup, position marking and exposure writes;
+  - for `run_tile_acquisition`, delegation, so an error result cannot fall
+    through to its return-to-centre move (`tools.py:8385`).
+- **Where:** covers the always-hooked `run_multiposition_with_autofocus`
+  (`:8465`) and `run_adaptive_survey`.
+- **What stays:**
+  - one-channel calls and the existing capability-only refusals are unchanged;
+  - `max_frames` needs no extra rule, because it is already bounded and
+    already requires a hook (`:5522`).
+- **`laser_slot`:** with two or more channels it refuses, because it
+  pre-flights one EMU trigger line and identifies no preset.
 
-- **The channel source stays MM's `"Channel"` group.** A rig without one keeps
-  the existing `_check_acquisition_channel` refusal. Making the group
-  configurable is a separate generality question, not one this note needs.
-- **No channel restore after the run.** The rig ends on the last preset, as a
-  single-channel run ends on its one preset today (no-state-change-on-exit
-  memory). The result names `final_channel` so the user isn't surprised.
+**D7 — Every preset is validated before anything moves** (finding 3).
+
+- **Today:** `_check_acquisition_channel` (`:3786`) checks the name allowlist
+  and that channels come from the `Channel` group. It does not check that the
+  preset **exists**, or that its effects are authorized the way `set_channel`'s
+  executor authorizes them (`authorization.py:1892`, `:1913`).
+- **Order today:** the position-outer route moves the stage before the child
+  acquisition's checks (`tools.py:7907`).
+- **v1 rule:** the outer tool validates the whole list once, before the first
+  move. Each preset must exist, its effects must pass the same authorization
+  `set_channel` applies, and a preset whose effects touch camera, ROI, binning
+  or exposure **refuses**. Such a preset breaks the plan's single-geometry
+  assumption, and the per-channel exposure belongs in `exposure_ms`. The
+  emitted script applies the same acceptance rule.
+
+**D8 — `run_mda` builds `ChannelSpec`s** (findings 5, 6, 11).
+
+- **Settings:** settings gain `channels` and `exposure_ms` per D1, and
+  `channels_first` per D2 if P2b settles the mapping.
+- **Specs:** each `ChannelSpec` gets `channelGroup`, `config` and an
+  **explicit** `exposure` (fact 3). Colour stays at its default.
+- **Bridge construction:**
+  - Instances (`ChannelSpec$Builder`, `java.util.ArrayList`) go through the
+    existing `JavaObject` constructor path (`controller.py:771`).
+  - Any static access goes through `_new_static_java_class`.
+  - The emitted MDA script declares these construction dependencies
+    explicitly.
+- **Planning:** consent and planning use the **builder read-back**, never the
+  input. `_read_mda_settings` already reads the settings-level `channel_group`
+  through `_MDA_SCALARS`. Extend it to read each spec's `config` and
+  `channelGroup`, whichever accessor pyjavaz exposes.
+- **Counts:** `n_frames` stays the time-point count. Planned images are
+  `n_frames × len(channels)`, and that product drives progress, disk preflight
+  and the plan.
+- **Writer completion stays on the observed count.** `_mda_writer_complete`
+  verifies that the images written are flushed (`:12169`). Putting the planned
+  product there would strand a valid cancelled dataset. Completeness is
+  checked separately: a successful run requires full (time, channel) coverage,
+  and a readable short run reports `outcome: partial`.
+- **Not now:** slices and positions on `run_mda` stay not-now, as in design/88.
+
+**D9 — Cadence and rollover count images, not time points** (finding 9).
+
+- **Cadence:** `_report_frame_spacing` (`:5806`) rejects a repeated time
+  coordinate within a field, so every multi-channel movie would read as
+  ambiguous. Report the cadence per channel, measured at a fixed channel.
+- **Rollover:** the rollover disclosure (`:3087`) divides aggregate bytes by
+  aggregate frames and applies one file bound. Compute crossings per dataset
+  (the repeated-position route reserves per dataset, `:8226`). Express any
+  suggested split in whole time points or planes, and label frame counts as
+  *images*.
+
+**D10 — The final preset is a read-back, not an assumption** (finding 12).
+Microclaw restores nothing on exit (standing decision). The result reports
+`final_channel` only from a post-run `get_current_config("Channel")`
+read-back, alongside `last_planned_channel`. The two can differ after
+sequencing, cancellation or engine cleanup, and P1/P2 measure whether they do.
+
+**Unchanged:** the channel source stays MM's `"Channel"` group. A rig without
+one keeps the existing refusal and its one-call-per-channel advice.
 
 ## Probes (demo machine, before any runner codes on the bridge)
 
-Ship both as a one-line `.ps1` running a committed `design/93-probes.py`, with
-a bridge-shaped selftest. Outputs are not committed.
+These are a committed `design/93-probes.py` with a bridge-shaped selftest,
+shipped as a one-line `.ps1`. Outputs are not committed. Each arm reports
+PASS, FAIL or **NOT EXERCISED** independently.
 
-- **P1 — two-channel zero-interval `Acquisition`, 2 channels × 5 frames,
-  channel innermost.** Record each frame's channel metadata, the CoreLog's
-  `setConfig`/`loadPropertySequence`/`startSequenceAcquisition` counts, and
-  D5's predicate for the demo's `Channel` presets. Pass when the predicted
-  burst structure equals the observed one and every frame's `Channel` metadata
-  matches its `axes`. If the demo has no sequenceable preset, say so. The
-  batched arm is then **NOT EXERCISED** and owed to a rig with triggered
-  illumination (M2), never inferred.
-- **P2 — `run_mda` channel settings over the bridge.** Construct
-  `java.util.ArrayList` and `ChannelSpec$Builder` through pyjavaz, then build,
-  read back with `_read_mda_settings`, and run 2 channels × 3 frames to
-  ND-TIFF. Unknowns this settles: whether `channels(...)` accepts a pyjavaz
-  `ArrayList` shadow (cf. the `Arrays.asList` failure in CLAUDE.md), whether a
-  null `color` is accepted, which
-`slicesFirst`/`acqOrderMode` setting gives a stack per channel (D2), whether MM's MDA honours per-channel exposure over
-  `core.set_exposure`, and the NDTiff `channel` axis values (preset names?).
-  Also rerun the R157 spike as a cadence control (design/88 88b memory).
+**P1, pycro-manager `Acquisition`, two channels.** Every arm correlates the
+CoreLog's batch boundaries, `setConfig` and `loadPropertySequence` calls with
+each saved image's `axes`, `Channel` metadata and exposure metadata.
+
+- **a.** zero interval, equal exposure;
+- **b.** zero interval, unequal exposure;
+- **c.** positive interval, so channels share a deadline within a time point;
+- **d.** a Z transition, channel-innermost versus `channels_first`;
+- **e.** an XY transition between two positions;
+- **f.** cancellation mid-run.
+
+Each arm also records the entry and exit `Channel` read-back (D10). If the
+demo's presets are not sequenceable, the batched arms are **NOT EXERCISED**
+and owed to a rig with triggered illumination (M2). They are never inferred.
+
+**P2, `run_mda` over the bridge.**
+
+- **a.** Construct `ArrayList` and `ChannelSpec$Builder`, build, read back
+  per-spec config and exposure, and run 2 channels × 3 frames with mixed
+  exposures in each save mode. Record the actual axes. Confirm the
+  per-channel exposure is honoured over `core.set_exposure`.
+- **b.** With Z enabled, map each `acqOrderMode` to the order that actually
+  runs (D2). P2a alone cannot settle this.
+- **c.** Cancellation and a short run: observed count, coverage and the
+  `partial` report (D8).
+- **Controls:** rerun the R157 spike as a cadence control, and take the
+  entry and exit `Channel` read-back.
 
 ## Blocks
 
 | Block | Scope | Acceptance |
 |---|---|---|
 | **93-P** | P1, P2 | demo machine, operator-run; findings folded into this note |
-| **93a** | D1–D6 for `run_zstack`, `run_timelapse`, `run_multiposition_acquisition` (and the other `_PROTOCOL_PARAMS_SCHEMA` users by schema): shared helper, plan, refusals, emitters, tool descriptions | A test that **execs** each emitted script against bridge-shaped fakes and asserts the event order and per-event exposure. Tests for: the plan's illuminated time under mixed exposures, the burst predicate against a `Configuration`-shaped fake written from `isSequencable`, the parameterized hook refusal over `HOOK_CAPABILITY_ARGS`, and one test that `channel` is refused as unknown. Demo gate: 2-channel z-stack at 2 positions, one dataset per position with a `channel` axis, exported script re-run. |
-| **93b** | D7 on `run_mda` | Demo gate: 2-channel × N-frame MDA in each save mode, frame count = product, the consent summary names presets, exported script re-run. |
+| **93a** | D1–D7, D9, D10 on the pycro-manager tools: helper, validation order, plans, ledger, disclosures, refusals, emitters, record translation, descriptions | Tests **exec** emitted scripts built from real session-record shapes (including a recorded `channel`) against bridge-shaped fakes, through refusal as well as dispatch. Also: ledger charges under mixed exposure, full and partial; hook/capability refusal parameterized over `HOOK_CAPABILITY_ARGS` × every tool, asserting no move or exposure write happened; refusal of a geometry-changing preset before the first move; a one-channel control for every assertion. Demo gate: a 2-channel z-stack at 2 positions, one dataset per acquisition group with a `channel` axis, exported script re-run. |
+| **93b** | D8, D9, D10 on `run_mda` | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
 
-93a and 93b are independent after 93-P. Their gates can share one demo
-session. `R71` (multi-channel `open_artifact` caveat, never checked) is settled
-by either gate for free, so add it to the gate.
+93a and 93b are independent after 93-P, and their gates can share one demo
+session. **R71** is scored there on whether the opened dataset gives named
+channel selection or a composite display. A flat ImageJ stack opening does not
+settle it (`design/42-open-what-we-wrote.md:423`).
 
 ## Not now
 
-- Hooks over multi-channel streams (D6). New register row.
+- Hooks over multi-channel streams (D6). Register row; an observation-only
+  hook first.
+- Presets that change camera geometry or exposure (D7). Register row if
+  anyone needs them.
 - Slices and positions on `run_mda`.
-- `snap` with channels (`protocol="snap"` is display-only).
-- A configurable channel group.
-- Per-channel z offset or skip-frames (`ChannelSpec` has them, and nobody has
-  asked).
+- `snap` with channels, the survey's deferred `acquire_on_hit` channel, and a
+  configurable channel group.
+- Per-channel z offset or skip-frames.
