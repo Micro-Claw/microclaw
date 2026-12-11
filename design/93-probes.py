@@ -278,9 +278,9 @@ def p1_cases(entry):
     z = entry["z"]
     xy = entry["xy"]
     return {
-        "a": dict(batch=True, exposures=(13.0, 13.0)),
-        "b": dict(batch=True),
-        "c": dict(batch=True, interval=0.5),
+        "a": dict(exposures=(13.0, 13.0)),
+        "b": {},
+        "c": dict(interval=0.5),
         "d.tpzc": dict(z=z, order="tpzc", needs="Z"),
         "d.tpcz": dict(z=z, order="tpcz", needs="Z"),
         "e": dict(xy=[xy, [xy[0] + 5, xy[1]]] if xy else None, needs="XY"),
@@ -335,9 +335,14 @@ def score_p1(report, key, run, events, rows, configs, cancelled):
     report.check(key + ".order", bool(rows) and actual == expected[:len(actual)], "physical index order")
     report.check(key + ".channel", bool(rows) and all(i["channel_ok"] for i in images),
                  "indexed channel agrees with per-image channel metadata")
-    report.check(key + ".properties", bool(rows) and all(
-        i["properties"] and all(prop["matches"] for prop in i["properties"].values()) for i in images),
-        "every preset setting agrees with per-image metadata")
+    properties = [prop for image in images for prop in image["properties"].values()]
+    observed = [prop for prop in properties if prop["source"] is not None]
+    if observed:
+        report.check(key + ".properties", all(prop["matches"] for prop in observed),
+                     "observed preset setting tags agree with the preset",
+                     observed=len(observed), missing=len(properties) - len(observed))
+    else:
+        report.mark(key + ".properties", NOT, "no preset device-property tags in saved image metadata")
     report.check(key + ".exposure", bool(rows) and all(i["exposure_ok"] for i in images),
                  "AcqEngJ exposure tags agree with requested exposures")
 
@@ -379,28 +384,31 @@ def corelog(run, path, offset, out, key, differences):
 
 
 def p1_acquire(env, out, key, events, cancel):
-    first_saved = threading.Event()
+    abort_ready = threading.Event()
+    camera_count = 0
     camera_batches = []
 
-    def saved(axes, dataset):
-        first_saved.set()
-
     def after_camera(event):
+        nonlocal camera_count
         batch = event if isinstance(event, list) else [event]
         axes = [item["axes"] for item in batch if "axes" in item]
         if axes:
             camera_batches.append(axes)
+            camera_count += len(axes)
+            # A previous snap/batch has had time to reach the writer.
+            if camera_count >= 3:
+                abort_ready.set()
         return event
 
     acq = bounded(env.acquisition, directory=str(out), name=key, show_display=False,
-                  image_saved_fn=saved if cancel else None, post_camera_hook_fn=after_camera,
+                  image_saved_fn=None, post_camera_hook_fn=after_camera,
                   seconds=30)
     bounded(acq.acquire, events)
     if cancel:
-        # Use the first saved callback as an abort trigger only. The foreground
-        # deadline still fires if notifications never arrive.
+        # The hook signals only. Abort from the foreground, outside the
+        # remote hook's request/reply path.
         try:
-            triggered = first_saved.wait(15)
+            triggered = abort_ready.wait(15)
         except KeyboardInterrupt:
             triggered = False
         bounded(acq.abort)
@@ -429,8 +437,6 @@ def p1(env, core, report, out, entry, names, configs):
                 if report.unsafe:
                     raise Unavailable("previous arm left acquisition state unconfirmed")
                 run["entry_channel"] = bounded(core.get_current_config, GROUP)
-                if case.get("batch") and not batch_ready:
-                    raise Unavailable("no differing sequenceable Channel settings across both presets; owed to triggered illumination")
                 if (case.get("needs") == "Z" and entry["z"] is None
                         or case.get("needs") == "XY" and entry["xy"] is None):
                     raise Unavailable(f"{case['needs']} device unavailable")
@@ -448,28 +454,32 @@ def p1(env, core, report, out, entry, names, configs):
                 run["exit_channel"] = bounded(core.get_current_config, GROUP)
                 run["dataset"] = str(path)
                 run["post_camera_batches"] = batches
-                run["abort_requested_after_first_saved"] = triggered
+                run["abort_requested_from_post_camera"] = triggered
                 report.check(key + ".acquisition", not case.get("abort") or triggered,
                              "acquisition and writer stopped" if not case.get("abort") or triggered
-                             else "aborted after first saved notification deadline")
+                             else "aborted after post-camera hook deadline")
+                # These hook axes join directly to the saved index axes.
+                mixed_batches = [batch for batch in batches if len(
+                    {a["channel"] for a in batch if "channel" in a}) > 1]
+                run["mixed_channel_batches"] = mixed_batches
                 try:
                     corelog(run, log_path, offset, out, key, differences)
                     found = any(run["corelog"][name] for name in
                                 ("set_config", "property_set", "sequence_start"))
                     report.check(key + ".corelog", found, "CoreLog contains hardware operation witnesses")
-                    # AcqEngJ invokes the after-camera hook on the sequence
-                    # event. The axes in that event join directly to disk
-                    # index axes, including when Core does not log the load.
-                    mixed_batches = [batch for batch in batches if len(
-                        {a.get("channel") for a in batch if "channel" in a}) > 1]
-                    run["mixed_channel_batches"] = mixed_batches
-                    if run["channel_sequence_loads"] or mixed_batches:
-                        report.check(key + ".batch", bool(run["corelog"]["sequence_start"]),
-                                     "channel batch evidence has a CoreLog sequence-start witness")
-                    else:
-                        report.mark(key + ".batch", NOT, "no attributable channel sequence load and start witnessed")
                 except Exception as exc:
                     report.error(key + ".corelog", exc)
+                if mixed_batches and any(not item["sequenceable"] for item in differences):
+                    report.check(key + ".batch", False,
+                                 "mixed-channel camera batch crossed a non-sequenceable preset change")
+                elif not batch_ready:
+                    report.mark(key + ".batch", NOT,
+                                "no sequenceable preset change to exercise; owed to triggered illumination")
+                elif run.get("channel_sequence_loads") or mixed_batches:
+                    report.check(key + ".batch", bool(run.get("corelog", {}).get("sequence_start")),
+                                 "channel batch evidence has a CoreLog sequence-start witness")
+                else:
+                    report.mark(key + ".batch", NOT, "no attributable channel sequence load and start witnessed")
                 rows, _ = nd_images(path)
                 report.check(key + ".read", bool(rows), "saved index, metadata and pixels decoded")
                 score_p1(report, key, run, events, rows, configs, case.get("abort", False))
@@ -898,7 +908,7 @@ class FakeCore:
 
     def is_property_sequenceable(self, device, prop):
         assert (device, prop) == ("Lamp", "State")
-        return self.fault != "nonsequenceable"
+        return self.fault not in ("nonsequenceable", "nonsequenceable_mixed")
 
     def is_exposure_sequenceable(self, camera):
         assert camera == "Camera"
@@ -1003,6 +1013,7 @@ class FakeAcquisition:
         self.path = Path(directory) / (name + "_1")
         self.stop = threading.Event()
         self.submitted = threading.Event()
+        self.images_written = threading.Event()
         self.done = threading.Event()
         self.error = None
 
@@ -1045,17 +1056,18 @@ class FakeAcquisition:
                         logfile.write("loadPropertySequence Lamp State\n")
                         if fault != "load_without_start":
                             logfile.write("startSequenceAcquisition\n")
-            if fault in ("nonsequenceable", "no_batch"):
-                for event in events:
-                    assert self.after_camera(event) is event
-            else:
-                assert self.after_camera(events) is events
+            singles = fault in ("nonsequenceable", "no_batch")
+            batch_size = 1 if singles else 2
+            pending_notifications = []
             self.path.mkdir()
             with NDTiffDataset(str(self.path), writable=True) as dataset:
                 dataset.initialize({})
                 for i, event in enumerate(events):
                     if self.stop.is_set():
                         break
+                    if self.after_camera and i % batch_size == 0:
+                        batch = event if singles else events[i:i + batch_size]
+                        assert self.after_camera(batch) is batch
                     axes = event["axes"]
                     channel = axes["channel"]
                     self.core.channel = channel
@@ -1066,6 +1078,8 @@ class FakeAcquisition:
                         self.core.z = event["z"]
                     md = {"Axes": dict(axes), "Exposure": event["exposure"],
                           "Lamp-State": FakeCore.PRESETS[channel], "Lamp-Output": "Open"}
+                    if fault == "no_properties":
+                        del md["Lamp-State"], md["Lamp-Output"]
                     if i == 0:
                         if fault == "wrong_property":
                             md["Lamp-Output"] = "Closed"
@@ -1074,11 +1088,15 @@ class FakeAcquisition:
                         if fault == "wrong_channel":
                             md["Axes"]["channel"] = "other"
                     dataset.put_image(axes, np.zeros((8, 8), dtype=np.uint16), md)
-                    if self.callback:
-                        self.callback(axes, dataset)
-                        self.stop.wait(0.2)
+                    pending_notifications.append(axes)
+                    if self.events[-1].get("min_start_time", 0) > 1:
+                        self.stop.wait(0.02)
+                self.images_written.set()
                 require(self.submitted.wait(2), "submission did not close")
                 dataset.finish()
+                if self.callback:
+                    for axes in pending_notifications:
+                        self.callback(axes, dataset)
             if fault == "unreadable":
                 (self.path / "NDTiff.index").unlink()
         except Exception as exc:
@@ -1374,8 +1392,27 @@ def selftest():
         }.items():
             assert [(e["axes"]["z"], e["axes"]["channel"]) for e in runs[key]["plan"][:4]] == expected
         assert [e["min_start_time"] for e in runs["c"]["plan"]] == [0, 0, 0.5, 0.5, 1, 1]
-        assert runs["f"]["last_saved_channel"] != runs["f"]["exit_channel"]
+        assert runs["f"]["abort_requested_from_post_camera"] and runs["f"]["exit_channel"] == "B"
     scenario("p1", None, full_p1)
+
+    # Recreate the old wait-before-abort ordering against the corrected fake.
+    # Even after all pixels are written, the callback cannot wake that wait.
+    with tempfile.TemporaryDirectory() as temp, open(os.devnull, "w") as quiet:
+        out = Path(temp)
+        notified = threading.Event()
+        acq = FakeAcquisition(FakeCore(out, None), str(out), "f", False,
+                              lambda axes, dataset: notified.set(), None)
+        events = p1_plan(["A", "B"], **p1_cases(dict(z=None, xy=None))["f"])
+        acq.acquire(events)
+        assert acq.images_written.wait(2)
+        assert not notified.wait(0.02)
+        acq.abort()
+        acq.await_completion()
+        assert notified.is_set()
+        with redirect_stdout(quiet):
+            rows, _ = nd_images(acq.path)
+        assert len(rows) == len(events)
+    print("ok p1 saved-callback abort would leave full coverage")
     for fault, key in (
         ("wrong_property", "a.properties"), ("wrong_exposure", "b.exposure"),
         ("wrong_channel", "c.channel"), ("wrong_order", "d.tpzc.order"),
@@ -1385,11 +1422,13 @@ def selftest():
     ):
         scenario("p1", fault, status(key))
 
-    def skipped(statuses, report):
-        assert report.exit_code == 0, statuses
-        assert all(statuses[f"{key}.{limb}"] == NOT for key in "abc" for limb in P1_LIMBS)
-        assert statuses["d.tpzc.properties"] == statuses["f.coverage"] == statuses["restore"] == "PASS"
-    scenario("p1", "nonsequenceable", skipped)
+    def software_switching(statuses, report):
+        healthy([f"{key}.{limb}" for key in report.data["runs"] for limb in P1_LIMBS
+                 if limb != "batch"] + ["restore"])(statuses, report)
+        assert all(statuses[f"{key}.batch"] == NOT for key in report.data["runs"])
+    scenario("p1", "nonsequenceable", software_switching)
+    scenario("p1", "nonsequenceable_mixed", status("a.batch"))
+    scenario("p1", "no_properties", status("a.properties", NOT))
     scenario("p1", "no_batch", status("a.batch", NOT))
     scenario("p1", "unmatched_entry", status("restore", "PASS"))
     scenario("p1", "one_preset", status("restore", NOT))
