@@ -284,7 +284,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 
 | Block | Branch | Start commit | PR | Status |
 |---|---|---|---|---|
-| 93-P | `design93/93p-probes` | `5590eb7` | — | implementation (Codex) |
+| 93-P | `design93/93p-probes` | `5590eb7` | #75 | reviewed (1 round, 4 findings fixed); demo run owed |
 
 93a and 93b are independent after 93-P, and their gates can share one demo
 session. **R71** is scored there on whether the opened dataset gives named
