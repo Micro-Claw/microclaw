@@ -333,6 +333,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 | Block | Branch | Start commit | PR | Status |
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
+| 93a | `design93/93a-channels` | `8402925` | — | in progress |
 
 93a and 93b are independent after 93-P, and their gates can share one demo
 session. **R71** is scored there on whether the opened dataset gives named
