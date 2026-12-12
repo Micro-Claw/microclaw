@@ -234,9 +234,18 @@ class Gate(base.Gate):
         if not paths:
             self.say("S2 has no recorded S1 dataset to open.")
             return
-        self.say(f'S2: Open "{paths[0]}" in Micro-Manager using open_artifact.')
-        answer = self.ask("After pasting S2 and waiting for the reply, does the window let you select channels "
-                          "by name or show a composite? Type YES or NO.", "R71", {"YES", "NO"})
+        # R71 is about the prompt's claim that opening a multi-channel dataset's TIFF
+        # stack file shows channels as planes. A dataset directory opens in MM's own
+        # viewer instead, which is not the path the claim describes.
+        stacks = sorted(paths[0].glob("*NDTiffStack*.tif"))
+        if not stacks:
+            self.say(f"S2 has no NDTiff stack file in {paths[0]}.")
+            return
+        self.say(f'S2: Open the TIFF stack file "{stacks[0]}" with open_artifact.')
+        answer = self.ask("After pasting S2 and waiting for the reply: did an ImageJ window open, and does it let "
+                          "you pick the two channels by name (a C slider or composite)? Type YES (named channels), "
+                          "NO (plain planes, no named channels) or NOWINDOW.", "R71", {"YES", "NO", "NOWINDOW"})
+        paths = stacks
         self.capture_history(started)
         self.save("session", dict(started_at=started.isoformat(), directory=str(folder),
                                   open_path=str(paths[0]), answer=answer))

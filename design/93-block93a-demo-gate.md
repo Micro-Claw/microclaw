@@ -15,7 +15,7 @@ git checkout design93/93a-channels
 if ($LASTEXITCODE -ne 0) { throw 'checkout failed' }
 git pull --ff-only origin design93/93a-channels
 if ($LASTEXITCODE -ne 0) { throw 'pull failed' }
-git merge-base --is-ancestor 7a8c089 HEAD
+git merge-base --is-ancestor 75e98da HEAD
 if ($LASTEXITCODE -ne 0) { throw 'WRONG TREE - stop' }
 .\install.bat
 if ($LASTEXITCODE -ne 0) { throw 'install failed' }
@@ -52,8 +52,8 @@ exposure and preset remain where the last acquisition left them.
 Launch MicroClaw from its desktop icon when prompted and start a fresh chat in
 Firefox. Paste the printed S1 line, including the preset names and directory
 already filled in. Approve the acquisition and wait for the reply before
-typing DONE. Then paste the printed S2 line and answer the YES/NO question
-about the window that opened. The answer is recorded verbatim for R71 and is
+typing DONE. Then paste the printed S2 line, which opens the dataset's TIFF stack
+file, and answer YES, NO or NOWINDOW about the window that opened. The answer is recorded verbatim for R71 and is
 informational. Type STOP to abandon a prompt.
 
 ## 3. Verify and send evidence

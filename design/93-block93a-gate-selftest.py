@@ -158,7 +158,7 @@ class Fake:
             answer = "DONE"
         else:
             self.history += gate.records_for({"S2": dict(tool="open_artifact",
-                                                       input={"path": self.dataset_path},
+                                                       input={"path": str(sorted(Path(self.dataset_path).glob("*NDTiffStack*.tif"))[0])},
                                                        result={"opened": True})})
             answer = "NO"
         path = self.owner.root / "fixture_microclaw_history.jsonl"
@@ -299,5 +299,9 @@ if __name__ == "__main__":
             report = exercise(active)
             assert all(row["status"] == "PASS" for row in report.values()), report
             print(f"SELFTEST: {len(report)} limbs PASS")
+            opened = json.loads((active / "evidence" / "verify.json").read_text(encoding="utf-8"))["R71"]
+            assert opened["answer"] == "NO" and len(opened["open_calls"]) == 1, opened
+            assert opened["open_calls"][0]["input"]["path"].endswith(".tif"), opened
+            print("R71: the session opened the TIFF stack file and its answer was recorded")
             evidence_controls(root, active / "evidence")
             mutate(root)
