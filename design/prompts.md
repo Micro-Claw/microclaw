@@ -12234,3 +12234,43 @@ worktree a runner is about to edit; run it first, or in its own checkout.
 
 **Counts.** One revision, one trip, no gate fix, 5 of 5 limbs. Full suite at
 `db6dc27`: 6089 passed, 108 skipped. No register row opened or closed.
+
+## design/93 block 93-P — multi-channel demo probes (PR #75)
+
+**A rig agent's diagnosis is a handoff, like a runner's.** The demo machine's
+Claude fixed three probe defects correctly. Then it reported arm f's teardown
+hang as an engine finding: "`__exit__` can never return" on the abort path,
+3 of 3 runs. The cause was the probe calling `abort()` then
+`await_completion()` with no terminator, which design/24 A_10 found long ago
+and `tools.py` already handles. Three repetitions of the same call are one
+observation of the call, not evidence about the engine. Read the dependency's
+source for the path in question before accepting a cause.
+
+**The fake hid it the usual way.** `FakeAcquisition.abort()` released its
+worker, so the fake encoded "abort ends the run". Now it clears the
+terminator, as pycro-manager's queue does, and a scenario asserts the bare
+`abort()` + `await_completion()` path fails. The rig agent's fixes were also
+fake-first: the fakes now write the camera `Channel` tag, `Default/` keys and
+a multipage file that is late at freeze. All three had been written from our
+readers.
+
+**A fix that touches Studio from the bridge is a probe of its own.** The
+rig agent's first multipage fix closed the datastore so the file would
+finish. That deadlocked MM's EDT and cost a restart. The replacement polls
+files and makes no Java call. It is the same family as the modal-dialog rule,
+now in `CLAUDE.md`. For the same reason the probe does not restore the MDA
+dialog settings it overwrote (`setAcquisitionSettings` →
+`updateGUIBlocking`). That is R184, to be probed first.
+
+**Record what you might leave behind.** Round 3 found the shutter open and
+nothing in the folder could say when it opened. The probe now records it at
+entry, after every arm and at restore. Round 4 read it closed throughout,
+which leaves round 3 unattributed rather than explained.
+
+**Counts.** Four demo rounds, three rounds of probe fixes (two by the rig agent, one by
+the coordinator).
+Five probe defects, zero product defects. Round 4: P1 57 PASS / 7 NOT
+EXERCISED (all `batch`, owed to triggered illumination), P2 76 PASS. D2's
+`acqOrderMode` mapping is settled (0/2 channel-innermost, 1/3 stack per
+channel). D10 measured a cancelled run reading back a different preset from
+its last saved image, on both routes. R184 opened.
