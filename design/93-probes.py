@@ -125,6 +125,7 @@ def discover(core, requested, facts):
 
 def state(core, xy, z):
     return dict(channel=core.get_current_config(GROUP), exposure=core.get_exposure(),
+                shutter_open=core.get_shutter_open(),
                 xy=[core.get_x_position(xy), core.get_y_position(xy)] if xy else None,
                 z=core.get_position(z) if z else None)
 
@@ -165,6 +166,10 @@ def restore(core, entry, xy, z, properties, report):
     actions.extend(lambda d=d, p=p, v=v: restore_property(d, p, v)
                    for (d, p), v in properties.items())
     actions.append(lambda: core.set_exposure(entry["exposure"]))
+    # Demo run 3: the White Light Shutter was found open after P2, and the
+    # probe never read it. Close (or reopen) it to its entry state.
+    actions.append(lambda: core.get_shutter_open() == entry["shutter_open"]
+                   or core.set_shutter_open(entry["shutter_open"]))
     if xy:
         actions.append(restore_xy)
     if z:
@@ -184,6 +189,7 @@ def restore(core, entry, xy, z, properties, report):
             f"{d}-{p}" for (d, p), v in properties.items() if core.get_property(d, p) != v])
         ok = (actual["channel"] == entry["channel"]
               and near(actual["exposure"], entry["exposure"])
+              and actual["shutter_open"] == entry["shutter_open"]
               and (not xy or all(near(a, b, 0.01) for a, b in zip(actual["xy"], entry["xy"])))
               and (not z or near(actual["z"], entry["z"], 0.01)))
         report.check("restore", ok and not errors and not mismatches,
@@ -440,6 +446,11 @@ def p1_acquire(env, out, key, events, cancel):
         except KeyboardInterrupt:
             triggered = False
         bounded(acq.abort)
+        # abort() clears the event queue, terminator included, and the event
+        # source then waits in get() forever, so await_completion joins it
+        # forever (design/24 spike A_10; tools.py puts None for the same
+        # reason). Demo run 3 of 3 hung here. __exit__ = mark_finished + await.
+        bounded(acq.mark_finished)
     else:
         triggered = False
         bounded(acq.mark_finished)
@@ -480,6 +491,7 @@ def p1(env, core, report, out, entry, names, configs):
                     report.unsafe = True
                     raise
                 run["exit_channel"] = bounded(core.get_current_config, GROUP)
+                run["exit_shutter_open"] = bounded(core.get_shutter_open)
                 run["dataset"] = str(path)
                 run["post_camera_batches"] = batches
                 run["abort_requested_from_post_camera"] = triggered
@@ -794,7 +806,8 @@ def p2(env, core, report, out, entry, names):
             except (Exception, KeyboardInterrupt):
                 report.unsafe = True
                 raise
-            run.update(dataset=str(path), exit_channel=bounded(core.get_current_config, GROUP))
+            run.update(dataset=str(path), exit_channel=bounded(core.get_current_config, GROUP),
+                       exit_shutter_open=bounded(core.get_shutter_open))
             report.check(key + ".acquisition", True, "engine idle and datastore frozen")
             phase = "read"
             rows, summary = read_when_written(path, case["mode"], count, run)
@@ -921,6 +934,7 @@ class FakeCore:
         self.fault = fault
         self.channel, self.exposure = ("" if fault == "unmatched_entry" else "A"), 7.0
         self.xy, self.z = [15.0, 80.0], 100.0
+        self.shutter = False
         self.debug = False
         self.log = out / "CoreLog.txt"
         self.log.touch()
@@ -974,6 +988,12 @@ class FakeCore:
 
     def get_exposure(self):
         return self.exposure
+
+    def get_shutter_open(self):
+        return self.shutter
+
+    def set_shutter_open(self, value):
+        self.shutter = bool(value)
 
     def set_exposure(self, value):
         self.exposure = value
@@ -1050,13 +1070,19 @@ class FakeAcquisition:
         threading.Thread(target=self._run, daemon=True).start()
 
     def mark_finished(self):
+        self.terminated = True
         self.submitted.set()
 
     def abort(self):
+        # pycromanager: abort() clears the event queue, terminator included.
+        self.terminated = False
         self.stop.set()
         self.submitted.set()
 
     def await_completion(self):
+        # Without a terminator the real event source blocks in get() and
+        # await_completion's join never returns.
+        require(getattr(self, "terminated", False), "event source never terminated: join hangs")
         require(self.done.wait(3), "fixture worker deadline")
         if self.error:
             raise self.error
@@ -1243,7 +1269,7 @@ class SaveModes:
 
 class SettingsClass:
     def to_json_stream(self, settings):
-        return json.dumps(settings.values)
+        return json.dumps(settings.values, default=str)
 
 
 class FakeStore:
@@ -1360,6 +1386,8 @@ class FakeManager:
             acquire.pop()
         if self.fault == "mda_order" and s["use_slices"]:
             acquire[:2] = reversed(acquire[:2])
+        self.gui = built  # demo run 3: MM replaces the dialog's settings
+        self.core.shutter = True  # left open, so restore must close it
         self.running = True
         self.core.channel = "B"
         cancel = s["interval_ms"] > 0
@@ -1447,12 +1475,30 @@ def selftest():
         assert acq.images_written.wait(2)
         assert not notified.wait(0.02)
         acq.abort()
+        acq.mark_finished()
         acq.await_completion()
         assert notified.is_set()
         with redirect_stdout(quiet):
             rows, _ = nd_images(acq.path)
         assert len(rows) == len(events)
     print("ok p1 saved-callback abort would leave full coverage")
+
+    # Demo runs 1-3: abort() then await_completion() with no terminator hung
+    # every time. The fake must refuse that lifecycle.
+    with tempfile.TemporaryDirectory() as temp:
+        out = Path(temp)
+        acq = FakeAcquisition(FakeCore(out, None), str(out), "f", False, None, None)
+        acq.acquire(p1_plan(["A", "B"], **p1_cases(dict(z=None, xy=None))["f"]))
+        acq.mark_finished()
+        acq.abort()
+        try:
+            acq.await_completion()
+        except ValueError as exc:
+            assert "never terminated" in str(exc)
+        else:
+            raise AssertionError("abort without a following terminator must not complete")
+        assert acq.done.wait(3)  # let the worker leave the temp dir
+    print("ok p1 abort clears the terminator")
     for fault, key in (
         ("wrong_property", "a.properties"), ("wrong_exposure", "b.exposure"),
         ("wrong_channel", "c.channel"), ("wrong_order", "d.tpzc.order"),
@@ -1480,7 +1526,9 @@ def selftest():
             statuses, report)
         assert report.data["runs"]["c"]["outcome"] == "partial"
         assert len(report.data["runs"]["c"]["time_channel_coverage"]) == 3
-        assert report.data["gui_mda"]["changed"] is False
+        assert report.data["gui_mda"]["changed"] is True
+        assert report.data["limbs"]["restore"]["actual"]["shutter_open"] is False
+        assert report.data["runs"]["a.ND_TIFF"]["exit_shutter_open"] is True
     scenario("p2", None, full_mda)
     for fault, key in (
         ("mda_channel", "a.ND_TIFF.channel"), ("mda_exposure", "a.ND_TIFF.exposure"),
