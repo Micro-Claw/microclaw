@@ -264,7 +264,7 @@ def studio_images(path, mode):
             if key.startswith("Coords-"):
                 name = key[len("Coords-"):]
                 md = doc["Metadata-" + name]
-                image = file.parent / name
+                image = path / name  # key carries the position folder
                 with TiffFile(image) as stack:
                     stack.pages[0].asarray()
                 seen.add(image)
@@ -322,9 +322,11 @@ def score_p1(report, key, run, events, rows, configs, cancelled):
             properties[name] = dict(expected=value, actual=actual_value, source=source,
                                     matches=actual_value is not None and str(actual_value) == value)
         wanted = planned.get(frozenset(axes.items()))
-        metadata_channel = md.get("Channel", md.get("Axes", {}).get("channel"))
+        # AcqEngJ's flat "Channel" tag names the camera channel ("Default" on
+        # a single-camera rig), not the preset; the preset is in Axes.
+        metadata_channel = md.get("Axes", {}).get("channel")
         run["images"].append(dict(
-            axes=axes, metadata_channel=metadata_channel, exposure_ms=md.get("Exposure"),
+            axes=axes, metadata_channel=metadata_channel, camera_channel=md.get("Channel"), exposure_ms=md.get("Exposure"),
             wanted_exposure_ms=wanted, exposure_ok=wanted is not None and near(md.get("Exposure"), wanted),
             channel_ok=channel in configs and metadata_channel == channel, properties=properties,
             elapsed_ms=md.get("ElapsedTime-ms"), image_time=md.get("Time"),
@@ -651,7 +653,7 @@ def mda_acquire(manager, settings, run, cancel):
             bounded(manager.abort_acquisition)
             stopped = True
         if not running and bounded(store.is_frozen):
-            return Path(bounded(store.get_save_path)), count
+            return Path(bounded(store.get_save_path)), count, store
         time.sleep(0.05)
     if not stopped:
         bounded(manager.abort_acquisition)
@@ -762,13 +764,23 @@ def p2(env, core, report, out, entry, names):
             bounded(core.set_exposure, CORE_EXPOSURE)
             run["core_exposure_before"] = bounded(core.get_exposure)
             try:
-                path, count = mda_acquire(manager, built, run, case.get("cancel", False))
+                path, count, store = mda_acquire(manager, built, run, case.get("cancel", False))
             except (Exception, KeyboardInterrupt):
                 report.unsafe = True
                 raise
             run.update(dataset=str(path), exit_channel=bounded(core.get_current_config, GROUP))
             report.check(key + ".acquisition", True, "engine idle and datastore frozen")
             phase = "read"
+            # Diagnostic only: is the saved data readable at freeze, before close?
+            try:
+                with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+                    early, _ = studio_images(path, case["mode"])
+                run["read_at_freeze"] = dict(ok=bool(early), rows=len(early))
+            except Exception as exc:
+                run["read_at_freeze"] = dict(ok=False, error=f"{type(exc).__name__}: {exc}")
+            closing = time.monotonic()
+            bounded(store.close)
+            run["store_close_s"] = time.monotonic() - closing
             rows, summary = studio_images(path, case["mode"])
             report.check(key + ".read", bool(rows), "persisted coordinates, metadata and pixels decoded")
             score_p2(report, key, run, rows, summary, names, case, count)
@@ -1076,7 +1088,7 @@ class FakeAcquisition:
                         self.core.xy = [event["x"], event["y"]]
                     if "z" in event:
                         self.core.z = event["z"]
-                    md = {"Axes": dict(axes), "Exposure": event["exposure"],
+                    md = {"Axes": dict(axes), "Channel": "Default", "Exposure": event["exposure"],
                           "Lamp-State": FakeCore.PRESETS[channel], "Lamp-Output": "Open"}
                     if fault == "no_properties":
                         del md["Lamp-State"], md["Lamp-Output"]
@@ -1229,6 +1241,10 @@ class FakeStore:
     def finish(self, rows):
         if self.mode == "ND_TIFF":
             fixture_nd(self.path, rows, {"ChNames": self.labels})
+        elif self.mode == "MULTIPAGE_TIFF":
+            # Measured on the demo machine (93-P run 1): at freeze the file
+            # is not yet parseable; it is complete once the store closes.
+            self.path.mkdir()
         else:
             write_tiff_fixture(self.path, self.mode, rows, self.labels)
         self.rows = rows
@@ -1243,6 +1259,11 @@ class FakeStore:
 
     def get_save_path(self):
         return str(self.path)
+
+    def close(self):
+        if self.mode == "MULTIPAGE_TIFF" and not any(self.path.iterdir()):
+            shutil.rmtree(self.path)
+            write_tiff_fixture(self.path, self.mode, self.rows, self.labels)
 
 
 def write_tiff_fixture(path, mode, rows, labels):
@@ -1270,13 +1291,15 @@ def write_tiff_fixture(path, mode, rows, labels):
                                      2355492, len(summary)))
             stream.write(summary)
     else:
+        # MM writes <root>/Default/metadata.txt whose keys carry "Default/".
+        (path / "Default").mkdir()
         doc = {"Summary": {"ChNames": labels}}
         for i, (axes, md) in enumerate(rows):
-            name = f"img_{i}.tif"
+            name = f"Default/img_{i}.tif"
             imwrite(path / name, pix)
             doc["Coords-" + name] = dict(completeCoords=axes)
             doc["Metadata-" + name] = dict(md, FileName=name)
-        (path / "metadata.txt").write_text(json.dumps(doc), encoding="utf-8")
+        (path / "Default" / "metadata.txt").write_text(json.dumps(doc), encoding="utf-8")
 
 
 class FakeManager:
