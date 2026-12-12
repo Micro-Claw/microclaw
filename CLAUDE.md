@@ -872,6 +872,13 @@ input, ask which fixtures produce that shape, and write one that does.
   `acquire()` call. Getting this wrong moves hardware while frames are still
   being taken.
 
+  **And a cancel is `abort()` *then* `mark_finished()`.** `abort()` clears the
+  event queue, terminator included, so `await_completion` joins an event thread
+  blocked in `get()` forever. `__exit__` does `mark_finished()` for you.
+  Calling `abort()` and `await_completion()` by hand does not. design/24's
+  spike A_10 found this, and `tools.py` puts the `None` itself. design/93's
+  probe forgot it, and three demo rounds read the hang as an engine finding.
+
 - **And that `__exit__` can never return.** The other half of the same contract,
   found by design/60 after an operator's 100,000-frame dSTORM run: the block you
   were told to put restoration *after* is a blocking call into third-party code
@@ -1109,6 +1116,15 @@ asks "Directory not found. Create it?" for any root it cannot write, and shows
 modal errors for low disk (`usable < 1.25 × image bytes`) and a failed
 `mkdirs`, returning a null datastore. It hung Micro-Manager twice in one day.
 Create and check whatever MM would ask about *before* the call (design/88 E1).
+
+**The same goes for a Studio call that waits on a display.** `Datastore.close()`
+on an MDA datastore with its display open deadlocked MM 2.0.3's EDT
+(`DefaultDatastore.close` → `DisplayController.requestToClose` →
+`canCloseViewer` → `close`). The bridge stopped answering and MM had to be
+restarted (design/93 93-P, 2026-12-12). Never close an MDA datastore over the
+bridge. To know when it is written, poll the files after freeze. Treat any call
+that ends in `updateGUIBlocking` or `invokeAndWait` as the same risk until a
+probe has run it.
 
 **Never read `is_alive()` after a `Thread.join` that Ctrl-C can interrupt.** On
 CPython 3.12 an interrupted `join` releases the live thread's state lock and

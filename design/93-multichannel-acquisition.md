@@ -232,6 +232,12 @@ Microclaw restores nothing on exit (standing decision). The result reports
 read-back, alongside `last_planned_channel`. The two can differ after
 sequencing, cancellation or engine cleanup, and P1/P2 measure whether they do.
 
+**Measured (93-P):** they differ after a cancel, on both routes. P1 arm f
+saved Cy5 last and read back DAPI. The post-camera hook saw a fourth event,
+DAPI t1, and the CoreLog applied DAPI a fourth time, but that image was never
+saved. So a cancelled run can expose one image it does not save. P2c also
+saved Cy5 and read back DAPI. n=1 per route.
+
 **Unchanged:** the channel source stays MM's `"Channel"` group. A rig without
 one keeps the existing refusal and its one-call-per-channel advice.
 
@@ -268,6 +274,48 @@ and owed to a rig with triggered illumination (M2). They are never inferred.
   `partial` report (D8).
 - **Controls:** take the entry and exit `Channel` read-back.
 
+## Probe results (93-P, demo machine, 2026-12-12)
+
+Four rounds were run, and three of them failed on the probe, not the product.
+Round 4 (`0a2a085`) scored **P1: 57 PASS, 7 NOT EXERCISED** and **P2: 76
+PASS**. Both restores read back the entry state, shutter included. The scores
+come from `report.json`, the CoreLogs and the datasets.
+
+- **P1 a–e:** 60 of 60 images carry the right `Axes.channel`, exposure and
+  preset device properties. Every post-camera batch was one event, and no
+  CoreLog shows a sequence start. The demo's presets change filter labels,
+  which can't be sequenced, so every `batch` limb is **NOT EXERCISED**. That
+  evidence is owed to a rig with triggered illumination. AcqEngJ's flat
+  `Channel` tag is the *camera* channel (`Default`); the preset is in
+  `Axes.channel`.
+- **P2a:** `ArrayList`/`ChannelSpec$Builder` construct over the bridge, and
+  each step reads back. Every save mode ran 2 channels × 3 frames, and the
+  saved exposures were 13/27 ms, against a Core exposure seeded at 41 ms. So
+  the per-channel exposure wins (fact 3). In 1 of 2 rounds, a
+  `MULTIPAGE_TIFF` file was unreadable at freeze, for 0.55 s. That is why D8's
+  writer check polls after freeze, and `_mda_writer_complete` already does.
+  `SINGLEPLANE_TIFF_SERIES` keys in `metadata.txt` carry the `Default/`
+  position folder.
+- **P2b settles D2:** `acqOrderMode` 0 and 2 run channel-innermost, and 1 and 3
+  run the whole stack per channel. That is 2 of 2 rounds, from the physical
+  index order. Channel-innermost maps to 0, and `channels_first` maps to 1.
+- **P2c:** a cancel after 1 image gives a readable 1-of-40 dataset, scored
+  `partial` (D8).
+- **`runAcquisitionWithSettings` replaces the operator's MDA dialog settings**
+  (root, prefix, channels, frames, interval). This was seen in 2 of 2 rounds.
+  It predates this note, because `run_mda` does it today: **R184**.
+- **Never close an MDA datastore over the bridge.** With the MDA display open,
+  `Datastore.close()` deadlocked MM 2.0.3's EDT (`DefaultDatastore.close` →
+  `DisplayController.requestToClose` → `canCloseViewer` → `close`), and MM had
+  to be restarted. The product doesn't do this.
+- **Cancel through pycro-manager:** call `abort()`, *then* `mark_finished()`.
+  `abort()` clears the event queue's terminator, so `await_completion` joins
+  an event thread that never ends (design/24 A_10). It cost three rounds, and
+  the first reading of it blamed the engine.
+- After round 3 the shutter was found open. It is not attributed, because
+  round 3's probe never read the shutter and its arm f had hung unrestored.
+  Round 4 read the shutter closed at entry, after every arm and at restore.
+
 ## Blocks
 
 | Block | Scope | Acceptance |
@@ -284,7 +332,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 
 | Block | Branch | Start commit | PR | Status |
 |---|---|---|---|---|
-| 93-P | `design93/93p-probes` | `5590eb7` | #75 | reviewed (1 round, 4 findings fixed); demo run owed |
+| 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
 
 93a and 93b are independent after 93-P, and their gates can share one demo
 session. **R71** is scored there on whether the opened dataset gives named

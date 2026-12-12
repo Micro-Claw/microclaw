@@ -132,6 +132,7 @@ Rows added since the triage:
 | `R178`–`R181` | `design/92` block 92f's demo gate and redirect probe, scored from artifacts 2026-12-04 |
 | `R182` | `design/92` block 92f's round 2 demo gate, scored from artifacts 2026-12-04 |
 | `R183` | PR #72's CI run and PR #73's temporary cap, 2026-12-04 |
+| `R184` | `design/93` block 93-P's demo probes, scored from artifacts 2026-12-12 |
 
 
 ## The work queue
@@ -289,6 +290,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
 | ~~`R178`~~ | ~~[Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see](#r178)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
 | `R179` | [A card's decision arrives after the model's turn, so its reply describes the card as pending](#r179) | MEDIUM | SMALL |  |
+| `R184` | [`run_mda` replaces the operator's MDA dialog settings with the run's](#r184) | MEDIUM | SMALL |  |
 | `R181` | [The card's 300 s window was 6 s from expiring when a person approved after reading the YAML](#r181) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
@@ -3733,3 +3735,14 @@ the model" as the actual blast radius.
 - **Importance** — MEDIUM: nothing is broken while the cap holds, but it is the one thing between a fresh install and a dead GUI.
 - **Effort** — SMALL
 - **Provenance** — PR #72's CI failure and PR #73, 2026-12-04.
+
+### R184 — `run_mda` replaces the operator's MDA dialog settings with the run's
+
+- **What happened** — design/93's P2 probe captured `AcquisitionManager.getAcquisitionSettings()` before and after calling `runAcquisitionWithSettings`, in 2 of 2 rounds on the demo machine. Afterwards the dialog held the run's root, prefix, channels, `numFrames` (1000 → 20), `intervalMs` (0 → 500) and `useChannels`. `run_mda` (design/88) uses the same call.
+- **Why it matters** — the user owns the session. A user who set up an MDA by hand and then asked MicroClaw for a run gets their setup back as MicroClaw's.
+- **What a fix would look like** — snapshot the settings before the run and put them back after it with `setAcquisitionSettings`. In MM 2.0.3 that call runs `AcqControlDlg.updateGUIBlocking()` on a `mdaDialog_` field that may be null, and it blocks on the EDT, the same shape as the `Datastore.close` deadlock 93-P hit. Probe it on the demo machine before any product code relies on it: dialog never opened, dialog open, MDA display open. If it can't be made safe, say in the result that the dialog now holds the run's settings.
+- **Where** — DEMO.
+- **Importance** — MEDIUM
+- **Effort** — SMALL. design/93 block 93b may take it.
+- **Provenance** — `design/93` 93-P, PR #75, 2026-12-12.
+
