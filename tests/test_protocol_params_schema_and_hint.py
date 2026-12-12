@@ -11,7 +11,8 @@ from microclaw import tools_schema
 _SCHEMA_BY_NAME = {tool["name"]: tool for tool in tools_schema.TOOLS}
 _PROTOCOL_PARAM_KEYS = (
     "exposure_ms",
-    "channel",
+    "channels",
+    "channels_first",
     "n_frames",
     "interval_s",
     "laser_slot",
@@ -178,3 +179,14 @@ def test_z_parameter_descriptions_state_absolute_ascending_constraints(schema):
     step = props['z_step_um']['description'].lower()
     assert 'positive' in step and 'ascending' in step
     assert 'inclusive-overshooting' in step and 'beyond' in step
+
+
+@pytest.mark.parametrize("name", ["run_zstack", "run_timelapse"])
+@pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
+@pytest.mark.parametrize("internal_key", ["_events", "_reservation"])
+def test_acquisition_dispatch_rejects_internal_preflight_inputs(name, channels, internal_key):
+    shape = ({"z_start_um": 0, "z_end_um": 1, "z_step_um": 1} if name == "run_zstack"
+             else {"n_frames": 1, "interval_s": 0})
+    params = {**shape, "save_dir": "/data", "channels": channels, internal_key: {}}
+    result = json.loads(tools.execute_tool(name, params, object(), object()))
+    assert result["error"] == "Prepared events and reservations are internal acquisition arguments."

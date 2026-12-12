@@ -290,7 +290,7 @@ def test_zstack_with_channel(headless_mm, unconstrained_guard, tmp_path):
     result = run_zstack(
         headless_mm, unconstrained_guard,
         z_start_um=48.0, z_end_um=52.0, z_step_um=2.0,
-        channel=channel,
+        channels=[channel] if channel else None,
         save_dir=str(tmp_path), name="channel_stack",
     )
     assert result["status"] == "Z-stack complete."

@@ -1418,7 +1418,7 @@ class TestRunAdaptiveSurvey:
         result = tools.run_adaptive_survey(
             mock_ctrl, unconstrained_guard, protocol="timelapse",
             protocol_params={"n_frames": 1, "interval_s": 0,
-                             "channel": "561", "exposure_ms": 5},
+                             "channels": ["561"], "exposure_ms": 5},
             positions=self._positions(1), save_dir=str(tmp_path),
             hook_strategy="saved", log_path=str(tmp_path / "hook.json"),
             acquire_on_hit={
@@ -1449,7 +1449,7 @@ class TestRunAdaptiveSurvey:
 
         result = run_adaptive_survey(
             mock_ctrl, unconstrained_guard, protocol="timelapse",
-            protocol_params={"n_frames": 1, "channel": "561"},
+            protocol_params={"n_frames": 1, "channels": ["561"]},
             positions=self._positions(1), save_dir=str(tmp_path),
             hook_strategy="probe", acquire_on_hit={
                 "channel": "488", "protocol": "zstack", "max_hits": 1,
@@ -1494,7 +1494,7 @@ class TestRunAdaptiveSurvey:
         result = tools.run_adaptive_survey(
             mock_ctrl, unconstrained_guard, protocol="timelapse",
             protocol_params={"n_frames": 1, "interval_s": 0,
-                             "channel": "561", "exposure_ms": 5},
+                             "channels": ["561"], "exposure_ms": 5},
             positions=self._positions(1), save_dir=str(tmp_path), hook_strategy="saved",
             acquire_on_hit={
                 "channel": "488", "protocol": "timelapse", "max_hits": 2,
@@ -1515,7 +1515,7 @@ class TestRunAdaptiveSurvey:
 
         result = run_adaptive_survey(
             mock_ctrl, unconstrained_guard, protocol="timelapse",
-            protocol_params={"n_frames": 1, "interval_s": 0, "channel": "561"},
+            protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["561"]},
             positions=self._positions(1), save_dir=str(tmp_path), hook_strategy="probe",
             acquire_on_hit={"channel": "488", "protocol": "timelapse",
                             "protocol_params": {"n_frames": 1, "interval_s": 0},
@@ -1545,7 +1545,7 @@ class TestRunAdaptiveSurvey:
                             lambda *_a, **_k: writes.append(True))
         result = tools.run_adaptive_survey(
             mock_ctrl, unconstrained_guard, protocol="timelapse",
-            protocol_params={"n_frames": 1, "interval_s": 0, "channel": "561"},
+            protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["561"]},
             positions=self._positions(1), save_dir=str(tmp_path), hook_strategy="saved",
             acquire_on_hit={"channel": "488", "protocol": "timelapse",
                             "protocol_params": {"n_frames": 1, "interval_s": 0},

@@ -29,26 +29,39 @@ ANALYSIS_SCHEMA = {
     'description': 'Run confirmed package analysis on each dataset while it grows. Queue overflow records an analysis failure without delaying acquisition.',
 }
 
+_CHANNELS_SCHEMA = {
+    "type": "array", "items": {"type": "string", "minLength": 1},
+    "minItems": 1, "uniqueItems": True,
+    "description": "Micro-Manager Channel presets in acquisition order. Omit for no channel axis.",
+}
+_CHANNEL_EXPOSURE_SCHEMA = {
+    "anyOf": [
+        {"type": "number", "exclusiveMinimum": 0},
+        {"type": "array", "minItems": 1,
+         "items": {"type": "number", "exclusiveMinimum": 0}},
+    ],
+    "description": "Exposure in ms for every image or one value per channel. Omit to use current exposure.",
+}
+_CHANNELS_FIRST_SCHEMA = {
+    "type": "boolean", "default": False,
+    "description": "With two or more channels and a Z sweep, take a full stack per channel. By default, take all channels at each plane.",
+}
+
 _PROTOCOL_PARAMS_SCHEMA = {
     "type": "object",
     "description": (
-        "Parameters for the selected per-position protocol. Put channel and "
+        "Parameters for the selected per-position protocol. Put channels and "
         "exposure_ms here, never at the top level. Valid shapes: timelapse: "
-        "{n_frames, interval_s, optional channel, optional exposure_ms, optional "
-        "laser_slot}; zstack: {z_start_um, z_end_um, z_step_um, optional channel, "
-        "optional exposure_ms}. The nested Z keys describe the acquisition "
+        "{n_frames, interval_s, optional channels, optional exposure_ms, optional "
+        "laser_slot}; zstack: {z_start_um, z_end_um, z_step_um, optional channels, "
+        "optional exposure_ms, optional channels_first}. The nested Z keys describe the acquisition "
         "protocol's planes and spacing, not an autofocus search. snap takes no "
         "protocol_params."
     ),
     "properties": {
-        "channel": {
-            "type": "string",
-            "description": "Optional channel for each frame.",
-        },
-        "exposure_ms": {
-            "type": "number",
-            "description": "Optional exposure in ms for each frame.",
-        },
+        "channels": _CHANNELS_SCHEMA,
+        "exposure_ms": _CHANNEL_EXPOSURE_SCHEMA,
+        "channels_first": _CHANNELS_FIRST_SCHEMA,
         "n_frames": {"type": "integer"},
         "interval_s": {"type": "number"},
         "laser_slot": {
@@ -665,14 +678,9 @@ TOOLS: list[dict[str, Any]] = [
                 "z_start_um": _PROTOCOL_PARAMS_SCHEMA["properties"]["z_start_um"],
                 "z_end_um": _PROTOCOL_PARAMS_SCHEMA["properties"]["z_end_um"],
                 "z_step_um": _PROTOCOL_PARAMS_SCHEMA["properties"]["z_step_um"],
-                "channel": {
-                    "type": "string",
-                    "description": "Channel preset name. Uses current channel if omitted.",
-                },
-                "exposure_ms": {
-                    "type": "number",
-                    "description": "Exposure in ms. Uses current exposure if omitted.",
-                },
+                "channels": _CHANNELS_SCHEMA,
+                "exposure_ms": _CHANNEL_EXPOSURE_SCHEMA,
+                "channels_first": _CHANNELS_FIRST_SCHEMA,
                 "save_dir": {
                     "type": "string",
                     "description": "Directory to save the dataset.",
@@ -722,8 +730,9 @@ TOOLS: list[dict[str, Any]] = [
                     "Observation-only bursts remain allowed. At zero interval, a Stop request "
                     "and engine abort may not stop a burst promptly."
                 )},
-                "channel": {"type": "string", "description": "Channel preset (optional)."},
-                "exposure_ms": {"type": "number", "description": "Exposure in ms (optional)."},
+                "channels": _CHANNELS_SCHEMA,
+                "exposure_ms": _CHANNEL_EXPOSURE_SCHEMA,
+                "channels_first": _CHANNELS_FIRST_SCHEMA,
                 "save_dir": {"type": "string"},
                 "name": {"type": "string", "default": "timelapse"},
                 "laser_slot": {

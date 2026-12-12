@@ -246,7 +246,7 @@ def test_9_product_successor_preserves_seed_axis_set_and_dense_time(
     tools.run_timelapse(
         mock_ctrl, unconstrained_guard, n_frames=None, max_frames=5,
         interval_s=0, save_dir=str(tmp_path), hook_strategy="saved",
-        channel="DAPI",
+        channels=["DAPI"],
     )
     seed = captured["adaptive_events"][0]
     successor = captured["adaptive_successor"]

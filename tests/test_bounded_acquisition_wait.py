@@ -246,7 +246,7 @@ def test_acquire_on_hit_handler_does_not_close_waiter_owned_reservation(monkeypa
         tools.run_adaptive_survey(
             _ctrl(False), _guard(), protocol="timelapse", save_dir="/data",
             hook_strategy="saved", positions=[{"name": "p0", "x_um": 0, "y_um": 0}],
-            protocol_params={"n_frames": 1, "interval_s": 0, "channel": "DAPI"},
+            protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["DAPI"]},
             acquire_on_hit={
                 "channel": "DAPI", "protocol": "timelapse",
                 "protocol_params": {"n_frames": 1, "interval_s": 0}, "max_hits": 1,

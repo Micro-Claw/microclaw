@@ -261,7 +261,7 @@ must be asked of the user explicitly and confirmed in their reply.
     verifies the excitation will actually fire — a gated-off laser yields a
     silently blank dataset):
       run_timelapse(n_frames=<n>, interval_s=0, save_dir=<dir>,
-                    channel=<ch>, exposure_ms=<ms>, name=<name>,
+                    channels=[<ch>], exposure_ms=<ms>, name=<name>,
                     laser_slot=<slot from get_emu_laser_map>)
 13. After completion, offer to export to TIFF for analysis:
       export_dataset_as_tiff(dataset_path=<path>, output_path=<tiff_path>)
