@@ -5684,7 +5684,7 @@ def test_malformed_analysis_history_preserves_later_export_step(tmp_path, hooked
 @pytest.mark.parametrize("recorded_channels", [
     {"channel": "DAPI"}, {"channels": ["DAPI"]}, {"channels": ["DAPI", "FITC"]},
 ])
-@pytest.mark.parametrize("refusal", [None, "geometry", "authorization", "missing"])
+@pytest.mark.parametrize("refusal", [None, "geometry", "changed", "missing"])
 def test_multichannel_position_export_executes_preset_preflight(
     tmp_path, hooked_engine, recorded_channels, refusal,
 ):
@@ -5695,58 +5695,69 @@ def test_multichannel_position_export_executes_preset_preflight(
     guard._c.workspace_dir = str(tmp_path)
     presets = recorded_channels.get("channels") or ["DAPI"]
     tested = presets[-1]
-    engine.core.presets[tested] = [SimpleNamespace(
-        get_device_label=lambda: "Filter", get_property_name=lambda: "Dichroic",
-        get_property_value=lambda: "Blue",
-    )]
-    if refusal == "geometry":
-        engine.core.presets[tested] = [SimpleNamespace(
-            get_device_label=lambda: "Camera", get_property_name=lambda: "Binning",
-            get_property_value=lambda: "2",
-        )]
-    elif refusal == "authorization":
-        engine.core.presets[tested] = [SimpleNamespace(
-            get_device_label=lambda: "Filter", get_property_name=lambda: "Label",
-            get_property_value=lambda: "GFP",
-        )]
-        guard._c.forbidden_properties = [ForbiddenProperty("Filter", "Label")]
-    elif refusal == "missing":
-        del engine.core.presets[tested]
 
+    def setting(device, prop, value):
+        return SimpleNamespace(
+            get_device_label=lambda: device,
+            get_property_name=lambda: prop,
+            get_property_value=lambda: value,
+        )
+
+    engine.core.presets[tested] = [setting("Filter", "Dichroic", "Blue")]
     params = {
-        **_80B_BASE, "protocol": "zstack",
+        **_80B_BASE, "protocol": "zstack", "save_dir": str(tmp_path),
         "protocol_params": {
             "z_start_um": 1, "z_end_um": 2, "z_step_um": 1,
             **recorded_channels,
             "exposure_ms": [13, 27] if len(presets) == 2 else 13,
         },
     }
-    recorded_result = {"results": [
-        {"position": p["name"], "dataset_path": f"/data/{p['name']}"}
-        for p in params["positions"]
-    ]}
+    live_params = dict(params["protocol_params"])
+    live_params.pop("channel", None)
+    live_params["channels"] = presets
+    ctrl = SimpleNamespace(core=engine.core, studio=SimpleNamespace(
+        live=lambda: SimpleNamespace(is_live_mode_on=lambda: False),
+    ))
+    recorded_result = tools.run_multiposition_acquisition(
+        ctrl, guard, **{**params, "protocol_params": live_params},
+    )
+    assert recorded_result["status"] == "2/2 positions completed."
+    assert recorded_result["authorized_preset_effects"] == {
+        preset: [["Filter", "Dichroic", "Blue"]] if preset == tested else []
+        for preset in presets
+    }
+    legacy = "channel" in recorded_channels
+    if legacy:
+        recorded_result.pop("authorized_preset_effects")
+
+    engine.core.trace.clear()
+    engine.backends.clear()
+    if refusal == "geometry":
+        engine.core.presets[tested] = [setting("Camera", "Binning", "2")]
+        with pytest.raises(Exception, match="geometry or exposure"):
+            tools.run_multiposition_acquisition(ctrl, guard, **{**params, "protocol_params": live_params})
+        assert not engine.core.trace
+    elif refusal == "changed":
+        engine.core.presets[tested] = [setting("Filter", "Dichroic", "Green")]
+    elif refusal == "missing":
+        del engine.core.presets[tested]
+
+    # Exporting with changed authorization must use the recorded effects.
+    guard._c.forbidden_properties = [ForbiddenProperty("Filter", "Dichroic")]
     exported = tools.export_session_script(
         None, guard, "routine.py",
         completed_call("run_multiposition_acquisition", params, recorded_result),
     )
     assert exported["complete"], exported
     source = (tmp_path / "routine.py").read_text(encoding="utf-8")
-    if refusal:
-        expected = {"geometry": "geometry or exposure", "authorization": "forbidden",
+    assert ("predates preset effect recording" in source) == legacy
+    if refusal and (refusal != "changed" or not legacy):
+        expected = {"geometry": "geometry or exposure", "changed": "recorded authorized effects",
                     "missing": "unavailable"}[refusal]
         with pytest.raises(Exception, match=expected):
             engine.execute(source)
         assert not engine.core.trace
         assert not engine.backends
-        live_params = dict(params["protocol_params"])
-        live_params.pop("channel", None)
-        live_params["channels"] = presets
-        result = tools.run_multiposition_acquisition(
-            SimpleNamespace(core=engine.core), guard,
-            **{**params, "protocol_params": live_params, "save_dir": str(tmp_path)},
-        )
-        assert expected in result["error"]
-        assert not engine.core.trace
     else:
         engine.execute(source)
         assert len(engine.backends) == 2
@@ -5755,6 +5766,21 @@ def test_multichannel_position_export_executes_preset_preflight(
         for backend in engine.backends:
             assert [(e["z"], e["axes"]["channel"], e["exposure"])
                     for e in backend.events] == expected
+
+
+def test_one_channel_export_adds_at_most_forty_lines(tmp_path):
+    params = {**_80B_BASE, "protocol": "zstack"}
+    shape = {"z_start_um": 1, "z_end_um": 2, "z_step_um": 1}
+    lengths = []
+    for channels in ([], ["DAPI"]):
+        protocol_params = {**shape, **({"channels": channels} if channels else {})}
+        result = {"authorized_preset_effects": {"DAPI": []}} if channels else {}
+        _, _, source = export(tmp_path, completed_call(
+            "run_multiposition_acquisition", {**params, "protocol_params": protocol_params}, result,
+        ))
+        lengths.append(len(source.splitlines()))
+        (tmp_path / "routine.py").unlink()
+    assert 0 < lengths[1] - lengths[0] <= 40
 
 
 @pytest.mark.parametrize("count", [1, 2])

@@ -700,3 +700,27 @@ def test_cadence_uses_fixed_preset_axis_not_camera_channel(monkeypatch, channels
         assert timing["observed_per_field_channel_spacing"] == {"p": {"DAPI": [2], "FITC": [2.5]}}
     else:
         assert timing["observed_per_field_spacing"] == {"p": [2]}
+
+
+def test_tile_returns_to_center_after_delegated_error(tmp_path, monkeypatch):
+    moves = []
+    ctrl = type("Controller", (), {
+        "core": type("Core", (), {
+            "get_x_position": lambda _: 10,
+            "get_y_position": lambda _: 20,
+        })(),
+        "set_xy": lambda _, x, y: moves.append((x, y)),
+    })()
+
+    def failed_run(ctrl, guard, **kwargs):
+        ctrl.set_xy(15, 20)
+        return {"error": "failed after moving"}
+
+    monkeypatch.setattr(tools, "run_multiposition_acquisition", failed_run)
+    result = tools.run_tile_acquisition(
+        ctrl, object(), rows=1, cols=2, step_um=10, protocol="timelapse",
+        protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["DAPI"]},
+        save_dir=str(tmp_path),
+    )
+    assert result["error"] == "failed after moving"
+    assert moves == [(15, 20), (10, 20)]

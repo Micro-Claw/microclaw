@@ -732,7 +732,6 @@ TOOLS: list[dict[str, Any]] = [
                 )},
                 "channels": _CHANNELS_SCHEMA,
                 "exposure_ms": _CHANNEL_EXPOSURE_SCHEMA,
-                "channels_first": _CHANNELS_FIRST_SCHEMA,
                 "save_dir": {"type": "string"},
                 "name": {"type": "string", "default": "timelapse"},
                 "laser_slot": {

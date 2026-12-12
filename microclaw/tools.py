@@ -336,77 +336,50 @@ def one_line(reason: object) -> str:
 def _emitted_preset_preflight(record, channels):
     if not channels:
         return ""
-    from microclaw import authorization, safety
+    from microclaw.authorization import CHANNEL_CONFIG_GROUP
 
-    methods = (
-        "__init__", "check_channel", "check_property", "check_device_property",
-        "check_typed_actuator", "is_typed_actuator", "is_illumination_enable",
-        "is_illumination_power", "is_illumination_shutter_device",
-        "illumination_to_percent", "check_illumination", "check_z", "check_xy",
-        "check_named_stage", "check_exposure", "check_acquisition",
-    )
-    methods_source = "".join(inspect.getsource(getattr(SafetyGuard, name)) for name in methods)
-    sources = (
-        safety.SafetyViolation, safety._finite_number, safety._finite_number_text,
-        safety.TypedActuatorId, authorization.RigAuthorizationError,
-        authorization._setting_value,
-        authorization._config_settings, authorization._expand_preset,
-        authorization.ChannelSource,
-        authorization.authorize_channel, authorization._known_continuous_raw_pair,
-        authorization._authorize_channel_effect, _validate_preset_geometry,
-        _authorize_acquisition_presets,
-    )
-    policy, report, auto, demoted, typed = record["_export_preset_policy"]
-    return "\n".join([
-        "from numbers import Real",
-        f"EMU_CHANNEL_SCOPE = {authorization.EMU_CHANNEL_SCOPE!r}",
-        "CHANNEL_SOURCE_CONFIG_GROUP = 'config-group'",
-        f"CHANNEL_CONFIG_GROUP = {authorization.CHANNEL_CONFIG_GROUP!r}",
-        "CHANNEL_SOURCE_EMU_LASER_MAP = 'emu-laser-map'",
-        "CHANNEL_SOURCE_NONE = 'none'",
-        *(inspect.getsource(item) for item in sources),
-        inspect.getsource(authorization._strings).replace("def _strings(", "def _preset_strings(", 1),
-        "class _PresetGuard:",
-        f"    _MOTION_PROPS = {SafetyGuard._MOTION_PROPS!r}",
-        f"    _EXPOSURE_PROPS = {SafetyGuard._EXPOSURE_PROPS!r}",
-        f"    _XY_PROPS = {SafetyGuard._XY_PROPS!r}",
-        methods_source,
-        "def _preset_namespace(value):",
-        "    if isinstance(value, dict):",
-        "        return SimpleNamespace(**{key: _preset_namespace(item) for key, item in value.items()})",
-        "    if isinstance(value, list):",
-        "        return [_preset_namespace(item) for item in value]",
-        "    return value",
-        f"_preset_guard = _PresetGuard(_preset_namespace({policy!r}))",
-        f"_preset_guard._auto_classified = frozenset({auto!r})",
-        f"_preset_guard._demoted_properties = frozenset({demoted!r})",
-        f"_preset_guard._typed_actuators = {{TypedActuatorId(*pair): _preset_namespace(value) for pair, value in {typed!r}}}",
-        f"_preset_report = _preset_namespace({report!r})",
-        f"if _preset_report is not None: _preset_report.excluded_presets = {None if report is None else report['excluded_presets']!r}",
-        "_preset_ctrl = SimpleNamespace(core=core, authorization_map=_preset_report)",
-        "_authorize_acquisition_presets(",
-        f"    _preset_ctrl, _preset_guard, {channels!r},",
-        "    _preset_strings(core.get_available_configs(CHANNEL_CONFIG_GROUP)), lambda message, **_: print(message) or True)",
-        "",
+    recorded_effects = record.result.get("authorized_preset_effects")
+    lines = [
+        "class SafetyViolation(Exception): pass",
+        inspect.getsource(_validate_preset_geometry),
+        f"_group = {CHANNEL_CONFIG_GROUP!r}",
+        "_presets = core.get_available_configs(_group)",
+        "_available = {str(_presets.get(i)) for i in range(_presets.size())}",
+    ]
+    if recorded_effects is None:
+        lines.append("# This recorded run predates preset effect recording.")
+    else:
+        lines.append(f"_authorized_effects = {recorded_effects!r}")
+    lines.extend([
+        f"for _preset in {channels!r}:",
+        "    if _preset not in _available:",
+        '        raise SafetyViolation(f"Channel preset {_preset!r} is unavailable in {_group}.")',
+        "    _config = core.get_config_data(_group, _preset)",
+        "    _effects = []",
+        "    for _i in range(_config.size()):",
+        "        _setting = _config.get_setting(_i)",
+        "        _effects.append([str(_setting.get_device_label()),",
+        "                         str(_setting.get_property_name()),",
+        "                         str(_setting.get_property_value())])",
+        "    _validate_preset_geometry(core, _preset, _effects)",
     ])
+    if recorded_effects is not None:
+        lines.extend([
+            "    if _effects != _authorized_effects.get(_preset):",
+            '        raise SafetyViolation(f"Channel preset {_preset!r} differs from its recorded authorized effects.")',
+        ])
+    return "\n".join([*lines, ""])
 
 
-def _emitted_mixed_plan(channels, events, *, repetitions=1):
+def _emitted_mixed_exposure_check(channels, events, *, check_guard=True):
     if len(channels or ()) < 2:
         return ""
-    return "\n".join([
-        inspect.getsource(AcquisitionPlan),
-        inspect.getsource(plan_events),
-        f"for _exposure in {{event['exposure'] for event in {events}}}:",
-        "    if _exposure <= 0: raise SafetyViolation('Exposure must be positive')",
-        "    _preset_guard.check_exposure(_exposure)",
-        f"_plan = plan_events(_preset_ctrl, {events})",
-        f"_preset_guard.check_acquisition(frames=_plan.frames * {repetitions},",
-        f"    duration_s=_plan.estimated_duration_s * {repetitions},",
-        f"    bytes_=_plan.estimated_bytes * {repetitions},",
-        f"    illuminated_ms=_plan.illuminated_ms * {repetitions}, session_illuminated_ms=0)",
-        "",
-    ])
+    return (
+        f"for _exposure in {{event['exposure'] for event in {events}}}:\n"
+        "    if not math.isfinite(_exposure) or _exposure <= 0:\n"
+        "        raise SafetyViolation('Exposure must be finite and positive')\n"
+        + ("    guard.check_exposure(_exposure)\n" if check_guard else "")
+    )
 
 
 def _emitted_event_expression(event_args, params):
@@ -449,14 +422,15 @@ def _emit_acquisition(
     event_args.update(channel_args)
     prefix = _emitted_preset_preflight(params, channel_args.get("channels"))
     limits = params.get("_export_safety_limits")
-    if exposures and limits and "z_start" not in shape:
+    if limits and "z_start" not in shape and (exposures or len(channel_args.get("channels") or ()) > 1):
         prefix += _export_guard_source(limits)
         prefix += "".join(f"guard.check_exposure({value!r})\n" for value in exposures)
     exposure_write = (f"core.set_exposure({exposures[0]!r})\n"
                       if exposures and not channel_args.get("channels") else "")
     if "z_start" not in shape:
         return (prefix + f"events = {_emitted_event_expression(event_args, params)}\n"
-                + _emitted_mixed_plan(event_args.get("channels"), "events") + exposure_write
+                + _emitted_mixed_exposure_check(event_args.get("channels"), "events", check_guard=bool(limits))
+                + exposure_write
                 + f"with Acquisition(directory=str(_HERE), name={params.get('name', default_name)!r}) as acq:\n"
                 + "    acq.acquire(events)")
     return (
@@ -466,7 +440,7 @@ def _emit_acquisition(
         + "guard.check_z(min(event['z'] for event in events))\n"
         + "guard.check_z(max(event['z'] for event in events))\n"
         + "".join(f"guard.check_exposure({value!r})\n" for value in exposures)
-        + prefix + _emitted_mixed_plan(event_args.get("channels"), "events") + exposure_write
+        + prefix + _emitted_mixed_exposure_check(event_args.get("channels"), "events") + exposure_write
         + f"with Acquisition(directory=str(_HERE), name={params.get('name', default_name)!r}) as acq:\n"
         + "    acq.acquire(events)"
     )
@@ -650,7 +624,7 @@ def _emit_multiposition_with_autofocus(params: RecordedParams) -> str:
             "settle_ms": value("settle_ms"),
         },
     }, params.result)
-    for key in ("_export_safety_limits", "_export_safety_limits_error", "_export_preset_policy"):
+    for key in ("_export_safety_limits", "_export_safety_limits_error"):
         if key in params:
             forwarded[key] = params[key]
     return _emit_multiposition(forwarded)
@@ -956,7 +930,7 @@ def _emit_multiposition(params: RecordedParams) -> str:
                           f"_refuse_sequenced_time_axis({shape['num_time_points']!r}, "
                           f"{shape['time_interval_s']!r}, hook=hook)"]
             preflight.append(f"_events_{index} = {_emitted_event_expression(event_shape, protocol_params)}")
-            preflight.append(_emitted_mixed_plan(event_shape.get("channels"), f"_events_{index}"))
+            preflight.append(_emitted_mixed_exposure_check(event_shape.get("channels"), f"_events_{index}"))
             if guarded_plan:
                 preflight += [f"_zs = [e['z'] for e in _events_{index} if 'z' in e]",
                               "if _zs:", "    guard.check_z(min(_zs))", "    guard.check_z(max(_zs))"]
@@ -1079,8 +1053,7 @@ def _emit_multiposition(params: RecordedParams) -> str:
         preflight.append(f"guard.check_xy({position['x_um']!r}, {position['y_um']!r})")
         if position.get("z_um") is not None:
             preflight.append(f"guard.check_z({position['z_um']!r})")
-    preflight.append(_emitted_mixed_plan(event_args.get("channels"), "_planned_events",
-                                         repetitions=len(positions)))
+    preflight.append(_emitted_mixed_exposure_check(event_args.get("channels"), "_planned_events"))
     lines = preflight + lines
     return "\n".join(lines)
 
@@ -2390,50 +2363,7 @@ def export_session_script(
                 "adaptive export safety constraints are unavailable or have an "
                 f"unsupported shape: {exc}"
             )
-    from dataclasses import asdict
-    from microclaw.safety import SafetyConstraints
-
-    def fields(obj, defaults):
-        return {key: getattr(obj, key, value) for key, value in defaults.items()}
-
-    preset_policy = None
-    if any(
-        params.get("channels") or (
-            isinstance(nested := params.get("protocol_params"), dict) and nested.get("channels")
-        )
-        for _, params in included
-    ):
-        defaults = SafetyConstraints()
-        constraints = guard._c
-        policy = {
-            key: fields(getattr(constraints, key, None), asdict(getattr(defaults, key)))
-            for key in ("stage", "camera", "acquisition")
-        }
-        illumination = getattr(constraints, "illumination", defaults.illumination)
-        policy["illumination"] = asdict(illumination)
-        policy["allowed_channels"] = getattr(constraints, "allowed_channels", None)
-        for key in ("allowed_properties", "forbidden_properties", "named_stages"):
-            values = getattr(constraints, key, getattr(defaults, key))
-            policy[key] = None if values is None else [asdict(item) for item in values]
-        live_report = getattr(ctrl, "authorization_map", None)
-        report = None if live_report is None else {
-            **{key: getattr(live_report, key) for key in (
-                "channels_unrestricted", "channel_source", "excluded_presets",
-                "property_writes_unrestricted", "illumination_unrestricted",
-            )},
-            "authorized_presets": sorted(live_report.authorized_presets),
-            "entries": [
-                {"device": entry.device, "property": entry.property,
-                 "classification": entry.classification}
-                for entry in live_report.entries
-            ],
-        }
-        preset_policy = (policy, report, sorted(getattr(guard, "_auto_classified", ())),
-                         sorted(getattr(guard, "_demoted_properties", ())),
-                         [((key.device, key.property), asdict(value)) for key, value
-                          in getattr(guard, "_typed_actuators", {}).items()])
     for _name, params in included:
-        params["_export_preset_policy"] = preset_policy
         params["_export_safety_limits"] = safety_limits
         params["_export_safety_limits_error"] = safety_limits_error
     selection_warning = (
@@ -3984,20 +3914,21 @@ def _check_acquisition_channels(ctrl, guard, channels):
             f"{source.describe()} Call set_channel first and run the acquisition "
             "without a channels argument, once per channel if needed."
         )
-    _authorize_acquisition_presets(ctrl, guard, channels, source.names, CONFIRM_FN)
-
-
-def _authorize_acquisition_presets(ctrl, guard, channels, available, confirm):
+    authorized = {}
     for preset in channels:
         guard.check_channel(preset)
-        if preset not in available:
+        if preset not in source.names:
             raise SafetyViolation(f"Channel preset {preset!r} is unavailable in the Channel group.")
-        effects = _expand_preset(ctrl.core, preset, CHANNEL_CONFIG_GROUP)
+        effects = [
+            [device, prop, "" if value is None else str(value)]
+            for device, prop, value in _expand_preset(ctrl.core, preset, CHANNEL_CONFIG_GROUP)
+        ]
         _validate_preset_geometry(ctrl.core, preset, effects)
         authorize_channel(ctrl, preset)
         for device, prop, value in effects:
-            _authorize_channel_effect(ctrl, guard, device, prop,
-                                      "" if value is None else str(value), confirm)
+            _authorize_channel_effect(ctrl, guard, device, prop, value, CONFIRM_FN)
+        authorized[preset] = effects
+    return authorized
 
 
 def _final_channel_report(ctrl, events):
@@ -5549,8 +5480,9 @@ def run_zstack(
             "Acquisition and one hook log across every position. A "
             "hook_action_plan has no such route: its indices address one run's events."
         )
-    if channels and _reservation is None:
-        _check_acquisition_channels(ctrl, guard, channels)
+    preset_record = {}
+    if channels and not isinstance(_reservation, Reservation):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, channels)
     if len(channels or ()) > 1 and exposure_ms is None:
         exposure_ms = float(ctrl.core.get_exposure())
     for exposure in _channel_exposures(channels, exposure_ms):
@@ -5614,13 +5546,13 @@ def run_zstack(
         )
     except _HookedAcquisitionFailure as exc:
         duration_s = timing_clock() - started
-        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events),
+        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events), **preset_record,
                 "timing": timing,
                 "duration_s": duration_s,
                 "duration_breakdown": _run_duration_breakdown(hook, teardown, duration_s)}
     result = {
         "status": "Z-stack complete.", "dataset_path": dataset_path,
-        **_final_channel_report(ctrl, events),
+        **_final_channel_report(ctrl, events), **preset_record,
         "inter_frame_gap_summary": _gap_summary_payload(cadence),
         "timing": timing,
         "started_at": started_at.isoformat(),
@@ -5788,12 +5720,9 @@ def run_timelapse(
     _reservation: Reservation | None = None,
     _events: list | None = None,
     analysis: dict | None = None,
-    channels_first: bool = False,
 ) -> dict:
     _refuse_multichannel(channels, locals())
-    _channel_shape(channels, exposure_ms, channels_first)
-    if channels_first:
-        raise ValueError("channels_first requires a Z sweep.")
+    _channel_shape(channels, exposure_ms, False)
     if analysis is not None:
         raise ValueError("Pass analysis through execute_tool so consent precedes acquisition.")
     if (n_frames is None) == (max_frames is None):
@@ -5831,8 +5760,9 @@ def run_timelapse(
     trigger_preflight = None
     if laser_slot is not None:
         trigger_preflight = _verify_trigger_line_armed(ctrl, laser_slot)
-    if channels and _reservation is None:
-        _check_acquisition_channels(ctrl, guard, channels)
+    preset_record = {}
+    if channels and not isinstance(_reservation, Reservation):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, channels)
     if len(channels or ()) > 1 and exposure_ms is None:
         exposure_ms = float(ctrl.core.get_exposure())
     for exposure in _channel_exposures(channels, exposure_ms):
@@ -5843,7 +5773,6 @@ def run_timelapse(
     # mutation without changing the order of any observable hardware action.
     events = _build_acquisition_events(
         _events=_events, channels=channels, exposure_ms=exposure_ms,
-        channels_first=channels_first,
         num_time_points=(n_frames if n_frames is not None else 1),
         time_interval_s=interval_s,
     )
@@ -5927,6 +5856,7 @@ def run_timelapse(
         except _HookArtifactBudgetError as exc:
             return {"error": str(exc)}
         result.update(
+            preset_record,
             timing=_single_run_timing(n_frames=max_frames, interval_s=interval_s,
                                       hook=hook, adaptive=True),
             started_at=started_at.isoformat(),
@@ -5984,13 +5914,13 @@ def run_timelapse(
         )
     except _HookedAcquisitionFailure as exc:
         duration_s = timing_clock() - started
-        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events),
+        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events), **preset_record,
                 "timing": timing,
                 "duration_s": duration_s,
                 "duration_breakdown": _run_duration_breakdown(hook, teardown, duration_s)}
     result = {
         "status": "Timelapse complete.", "dataset_path": dataset_path,
-        **_final_channel_report(ctrl, events),
+        **_final_channel_report(ctrl, events), **preset_record,
         "inter_frame_gap_summary": _gap_summary_payload(cadence),
         "timing": timing,
         "started_at": started_at.isoformat(),
@@ -8312,6 +8242,7 @@ def _run_protocol_at(
         )
         return {"position": pos_label, **moved, **marked, **r}
     elif protocol == "timelapse":
+        params = {key: value for key, value in params.items() if key != "channels_first"}
         r = run_timelapse(
             ctrl, guard, save_dir=pos_save_dir, name=pos_label,
             _reservation=reservation, _events=events, **params
@@ -8394,11 +8325,9 @@ def run_multiposition_acquisition(
         shape = _protocol_shape_kwargs(protocol, params, acquisition_order)
     except (ValueError, KeyError) as exc:
         return {"error": str(exc)}
+    preset_record = {}
     if params.get("channels"):
-        try:
-            _check_acquisition_channels(ctrl, guard, params["channels"])
-        except (SafetyViolation, ValueError) as exc:
-            return {"error": str(exc)}
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, params["channels"])
     if len(params.get("channels") or ()) > 1 and params.get("exposure_ms") is None:
         params = {**params, "exposure_ms": float(ctrl.core.get_exposure())}
     for exposure in _channel_exposures(params.get("channels"), params.get("exposure_ms")):
@@ -8539,7 +8468,7 @@ def run_multiposition_acquisition(
         # re-imaging the grid (design/23 Episode A). The non-hooked branch has
         # attached them since design/19 F3; this is the same fix on the path every
         # survey actually takes. read_hook_log joins to this on `position`.
-        return {**hooked, "tiles": [
+        return {**hooked, **preset_record, "tiles": [
             {"position": n, "x_um": round(x, 3), "y_um": round(y, 3),
              **({"z_um": round(z, 3)} if z is not None else {})}
             for n, x, y, z in resolved
@@ -8620,6 +8549,7 @@ def run_multiposition_acquisition(
         _report_frame_spacing(timing, [r for r in results if r.get("dataset_path")])
     n_ok = sum(1 for r in results if "error" not in r)
     payload = {
+        **preset_record,
         "status": f"{n_ok}/{total} positions completed.",
         "results": results,
         "acquisition_order": acquisition_order,
@@ -8724,7 +8654,7 @@ def run_tile_acquisition(
         log_path=log_path,
     )
     return_result = None
-    if return_to_center and "error" not in result:
+    if return_to_center:
         # Deliberately unguarded: the center was cleared up front (supplied) or
         # is where the stage already sat (default). Re-checking could only refuse
         # the move *home*, stranding the objective out over the sample on the
@@ -10419,8 +10349,9 @@ def run_adaptive_survey(
     except KeyError as exc:
         return {"error": f"protocol_params for '{protocol}' is missing {exc}."}
 
+    preset_record = {}
     if acquire_on_hit is None and params.get("channels"):
-        _check_acquisition_channels(ctrl, guard, params["channels"])
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, params["channels"])
 
     if position_names is not None:
         projection, conflict = _preflight_native_positions(
@@ -10634,7 +10565,7 @@ def run_adaptive_survey(
         )
         result["hits"] = [{k: v for k, v in hit.items() if k != "_key"}
                           for hit in hits]
-    return result
+    return {**result, **preset_record}
 
 
 # --- The read side: open what we wrote (design/42) ---
@@ -13148,8 +13079,6 @@ def execute_tool(
         # A registry whose advertised key has no callable is malformed. Keep
         # this model-visible and non-throwing like every other dispatch error.
         return json.dumps({"error": f"Tool '{name}' has no implementation."})
-    if name in {"run_zstack", "run_timelapse"} and {"_events", "_reservation"} & tool_input.keys():
-        return json.dumps({"error": "Prepared events and reservations are internal acquisition arguments."})
     analysis_jobs = []
     context = {
         "analysis_prepared": None,

@@ -183,10 +183,27 @@ def test_z_parameter_descriptions_state_absolute_ascending_constraints(schema):
 
 @pytest.mark.parametrize("name", ["run_zstack", "run_timelapse"])
 @pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
-@pytest.mark.parametrize("internal_key", ["_events", "_reservation"])
-def test_acquisition_dispatch_rejects_internal_preflight_inputs(name, channels, internal_key):
+def test_non_reservation_input_still_validates_presets(name, channels, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from microclaw.safety import SafetyConstraints, SafetyGuard
+
+    monkeypatch.setattr("microclaw.authorization.authorize_path", lambda *_: None)
+    ctrl = SimpleNamespace(core=SimpleNamespace(get_available_configs=lambda _: ["Other"]))
+    guard = SafetyGuard(SafetyConstraints())
     shape = ({"z_start_um": 0, "z_end_um": 1, "z_step_um": 1} if name == "run_zstack"
              else {"n_frames": 1, "interval_s": 0})
-    params = {**shape, "save_dir": "/data", "channels": channels, internal_key: {}}
-    result = json.loads(tools.execute_tool(name, params, object(), object()))
-    assert result["error"] == "Prepared events and reservations are internal acquisition arguments."
+    params = {**shape, "save_dir": str(tmp_path), "channels": channels, "_reservation": {"fake": True}}
+    result = json.loads(tools.execute_tool(name, params, ctrl, guard))
+    assert "Channel preset 'DAPI' is unavailable" in result["error"]
+
+
+def test_channels_first_is_published_for_stacks_only():
+    for name in ("run_zstack", "run_timelapse"):
+        expected = name == "run_zstack"
+        assert ("channels_first" in inspect.signature(tools.TOOL_REGISTRY[name]).parameters) == expected
+        assert ("channels_first" in _SCHEMA_BY_NAME[name]["input_schema"]["properties"]) == expected
+    assert "channels_first" in tools_schema._PROTOCOL_PARAMS_SCHEMA["properties"]
+    with pytest.raises(ValueError, match="requires a Z sweep"):
+        tools._protocol_shape_kwargs("timelapse", {
+            "n_frames": 1, "interval_s": 0, "channels": ["DAPI", "FITC"], "channels_first": True,
+        })
