@@ -237,6 +237,32 @@ def tiff_axes(md):
         ("z", "SliceIndex"), ("position", "PositionIndex")) if key in md}
 
 
+def read_when_written(path, mode, count, run, seconds=30):
+    """Frozen is not written: demo run 1 read a multipage file at freeze that
+    MM had not finished (tag 50839 at offset 0) and that was intact later.
+    Never close the store to force it: Datastore.close() with the MDA display
+    open deadlocked MM 2.0.3's EDT (DisplayController.requestToClose ->
+    canCloseViewer -> DefaultDatastore.close). Poll the files, no Java calls."""
+    started, attempts, last = time.monotonic(), [], None
+    while True:
+        try:
+            with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+                last = studio_images(path, mode)
+            if len(last[0]) == count:
+                break
+            attempts.append(f"{len(last[0])} of {count} images")
+        except Exception as exc:
+            attempts.append(f"{type(exc).__name__}: {exc}")
+        if time.monotonic() - started > seconds:
+            break
+        time.sleep(0.25)
+    run.update(readable_after_freeze_s=round(time.monotonic() - started, 3),
+               read_attempts_before_readable=len(attempts), first_read_error=(attempts or [None])[0])
+    if last is None:
+        raise ValueError(f"saved data unreadable {seconds}s after freeze: {attempts[-1]}")
+    return last
+
+
 def studio_images(path, mode):
     from tifffile import TiffFile, read_micromanager_metadata
 
@@ -653,7 +679,7 @@ def mda_acquire(manager, settings, run, cancel):
             bounded(manager.abort_acquisition)
             stopped = True
         if not running and bounded(store.is_frozen):
-            return Path(bounded(store.get_save_path)), count, store
+            return Path(bounded(store.get_save_path)), count
         time.sleep(0.05)
     if not stopped:
         bounded(manager.abort_acquisition)
@@ -764,24 +790,14 @@ def p2(env, core, report, out, entry, names):
             bounded(core.set_exposure, CORE_EXPOSURE)
             run["core_exposure_before"] = bounded(core.get_exposure)
             try:
-                path, count, store = mda_acquire(manager, built, run, case.get("cancel", False))
+                path, count = mda_acquire(manager, built, run, case.get("cancel", False))
             except (Exception, KeyboardInterrupt):
                 report.unsafe = True
                 raise
             run.update(dataset=str(path), exit_channel=bounded(core.get_current_config, GROUP))
             report.check(key + ".acquisition", True, "engine idle and datastore frozen")
             phase = "read"
-            # Diagnostic only: is the saved data readable at freeze, before close?
-            try:
-                with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
-                    early, _ = studio_images(path, case["mode"])
-                run["read_at_freeze"] = dict(ok=bool(early), rows=len(early))
-            except Exception as exc:
-                run["read_at_freeze"] = dict(ok=False, error=f"{type(exc).__name__}: {exc}")
-            closing = time.monotonic()
-            bounded(store.close)
-            run["store_close_s"] = time.monotonic() - closing
-            rows, summary = studio_images(path, case["mode"])
+            rows, summary = read_when_written(path, case["mode"], count, run)
             report.check(key + ".read", bool(rows), "persisted coordinates, metadata and pixels decoded")
             score_p2(report, key, run, rows, summary, names, case, count)
         except Unavailable as exc:
@@ -1242,9 +1258,12 @@ class FakeStore:
         if self.mode == "ND_TIFF":
             fixture_nd(self.path, rows, {"ChNames": self.labels})
         elif self.mode == "MULTIPAGE_TIFF":
-            # Measured on the demo machine (93-P run 1): at freeze the file
-            # is not yet parseable; it is complete once the store closes.
-            self.path.mkdir()
+            # Demo run 1: at freeze the file was not yet parseable; it was
+            # intact afterwards. Finish it shortly after freeze.
+            def late(rows=list(rows)):
+                time.sleep(0.3)
+                write_tiff_fixture(self.path, self.mode, rows, self.labels)
+            threading.Thread(target=late, daemon=True).start()
         else:
             write_tiff_fixture(self.path, self.mode, rows, self.labels)
         self.rows = rows
@@ -1261,9 +1280,7 @@ class FakeStore:
         return str(self.path)
 
     def close(self):
-        if self.mode == "MULTIPAGE_TIFF" and not any(self.path.iterdir()):
-            shutil.rmtree(self.path)
-            write_tiff_fixture(self.path, self.mode, self.rows, self.labels)
+        raise AssertionError("Datastore.close() deadlocks MM with the MDA display open")
 
 
 def write_tiff_fixture(path, mode, rows, labels):
