@@ -322,7 +322,7 @@ come from `report.json`, the CoreLogs and the datasets.
 |---|---|---|
 | **93-P** | P1, P2 | demo machine, operator-run; findings folded into this note |
 | **93a** | D1–D7, D9, D10 on the pycro-manager tools: helper, validation order, plans, ledger, disclosures, refusals, emitters, record translation, descriptions | Tests **exec** emitted scripts built from real session-record shapes (including a recorded `channel`) against bridge-shaped fakes, through refusal as well as dispatch. Also: ledger charges under mixed exposure, full and partial; hook/capability refusal parameterized over `HOOK_CAPABILITY_ARGS` × every tool, asserting no move or exposure write happened; refusal of a geometry-changing preset before the first move; a one-channel control for every assertion. Demo gate: a 2-channel z-stack at 2 positions, one dataset per acquisition group with a `channel` axis, exported script re-run. |
-| **93b** | D8, D9, D10 on `run_mda` | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
+| **93b** | D8, D9, D10 on `run_mda`, and R184 after its probe | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
 
 **93-P scope note:** the probes score correctness of channel switching and
 bridge shapes, not cadence. Durations are recorded for the reader, and no limb
@@ -334,6 +334,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
 | 93a | `design93/93a-channels` | `8402925` | #76 | **closed 2026-12-13**: 1 review revision (4 findings); demo gate passed on round 1, 21/21 limbs, no product or gate defects; R71 closed, R185 opened |
+| 93b | `design93/93b-mda-channels` | `e6eeb46` | — | **open 2026-12-13**: takes R184 (operator, 2026-12-13): demo probe of `setAcquisitionSettings` first, restore only if the probe shows it is safe |
 
 93b is independent of 93a.
 
