@@ -1,7 +1,9 @@
 # design/93 — More than one channel in one acquisition
 
-**Status:** draft r2, 2026-12-11. Coordinator of its own blocks (CLAUDE.md
-block workflow). Start commit `9c87c97`. r1 was reviewed by Codex at `5f32a44`.
+**Status:** **CLOSED 2026-12-13.** 93-P, 93a and 93b are merged (PRs #75–#77).
+The batching evidence that only a triggered-illumination rig can give is R188.
+Open rows from this notebook: R185, R186, R187, R188. Draft r2, 2026-12-11.
+Coordinator of its own blocks (CLAUDE.md block workflow). Start commit `9c87c97`. r1 was reviewed by Codex at `5f32a44`.
 Its fourteen findings are folded in below, and the bytecode claims they
 depended on were rechecked with `javap`. D1 and D2 are operator decisions
 (2026-12-11).

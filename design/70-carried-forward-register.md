@@ -136,6 +136,7 @@ Rows added since the triage:
 | `R185` | `design/93` block 93a's review, 2026-12-13 |
 | `R186` | `design/93` block 93b's demo gate, the demo machine's report on PR #77, 2026-12-13 |
 | `R187` | `design/93` block 93b's demo gate, scored from artifacts 2026-12-13 |
+| `R188` | `design/93`'s closure: 93-P's NOT EXERCISED batch limbs and D5's untested disclosure, 2026-12-13 |
 
 
 ## The work queue
@@ -243,6 +244,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R90` | [arrival_unverifiable is saturated for every image-autofocus sweep](#r90) | LOW | SMALL |  |
 | `R185` | [A real-interrupt test hung once in a full-suite run and was never reproduced](#r185) | LOW | SMALL |  |
 | `R187` | [An exported script repeats the whole MDA runtime once per `run_mda` call](#r187) | LOW | SMALL |  |
+| `R188` | [Multichannel batching has never run on a rig whose presets sequence](#r188) | MEDIUM | SMALL |  |
 | ~~`R91`~~ | ~~[A property sweep discards the Z positions of every value it did not match](#r91)~~ | — | — | **CLOSED 2026-09-05 by `design/76` block 76a** |
 | `R92` | [A property sweep is one linear pass, so a blind band search costs range/step planes](#r92) | MEDIUM | MEDIUM |  |
 | `R93` | [Should a sweep refuse a post-engage value while the lock is disengaged?](#r93) | MEDIUM | SMALL |  |
@@ -3785,3 +3787,13 @@ the model" as the actual blast radius.
 - **Importance** — LOW
 - **Effort** — SMALL
 - **Provenance** — `design/93` 93b demo gate, PR #77, 2026-12-13.
+
+### R188 — Multichannel batching has never run on a rig whose presets sequence
+
+- **What happened** — every design/93 demo run used filter-label presets, which cannot be sequenced, so no batch ever formed. 93-P scored all 7 of its `batch` limbs NOT EXERCISED. 93a's gate did not read the event sink, and 93b's channels never batched. D5's disclosure that the engine "may batch" the channels of a time point, and that Stop may be delayed during a batch, has therefore never been seen on hardware.
+- **Why it matters** — on a rig with triggered, sequenceable illumination (engine fact 2), the channels of one time point can run as a hardware burst. The disclosure is the only thing that tells the user, and the per-image channel/exposure correctness that 93-P measured on the demo machine is unmeasured inside a burst.
+- **What a fix would look like** — rerun `design/93-probes.py` p1 on a rig whose `Channel` presets are property-sequenceable, so its `batch` limbs run. Then drive one two-channel zero-interval `run_timelapse` and read the event sink for the disclosure.
+- **Where** — M2 (triggered illumination; see the M2 camera-triggers-lasers note).
+- **Importance** — MEDIUM
+- **Effort** — SMALL
+- **Provenance** — `design/93` closure, 2026-12-13.
