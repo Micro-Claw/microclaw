@@ -2378,7 +2378,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "run_mda",
         "description": (
             "Run a supervised Studio time-lapse with optional Channel presets at each time point. "
-            "Requires one acquisition confirmation. Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort, and MicroClaw keeps supervising until the dataset is finished."
+            "Requires one acquisition confirmation. Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort, and MicroClaw keeps supervising until the dataset is finished. "
+            "After the run, MicroClaw restores the MDA dialog settings captured just before launch."
         ),
         "input_schema": {"type": "object", "additionalProperties": False,
             "properties": {

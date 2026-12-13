@@ -177,14 +177,20 @@ class Store:
         self.manager.frozen_reads += 1
         return self.manager.observation[2]
     def get_summary_metadata(self):
-        return SimpleNamespace(get_sequence_settings=lambda: self.manager.settings)
+        def get_sequence_settings():
+            self.manager.calls.append("run_settings")
+            return self.manager.dispatched_settings
+        return SimpleNamespace(get_sequence_settings=get_sequence_settings)
 
 
 class Manager:
-    def __init__(self, observations=None, block=None):
+    def __init__(self, observations=None, block=None, restore_error=None):
         self.observations = list(observations or [(True, 1, False, False), (False, 2, True, True)])
         self.observation = self.observations[0]
         self.settings = Settings()
+        self.dispatched_settings = None
+        self.restore_error = restore_error
+        self.restore_running = []
         self.store = Store(self)
         self.calls = []; self.frozen_reads = 0; self.index_reads = 0
         self.block = block
@@ -198,12 +204,18 @@ class Manager:
         self.calls.append('builder'); return Builder()
     def get_acquisition_settings(self):
         self.calls.append('settings'); return self.settings
+    def set_acquisition_settings(self, settings):
+        self.calls.append("restore_settings")
+        self.restore_running.append(self.observation[0])
+        if self.restore_error is not None:
+            raise self.restore_error
+        self.settings = settings
     def run_acquisition_with_settings(self, settings, block):
         assert block is False
         if not os.path.isdir(settings.values['root']) or not os.access(settings.values['root'], os.W_OK):
             self.calls.append('modal_dialog')
             raise AssertionError('Micro-Manager would show a root-directory modal dialog')
-        self.calls.append('start'); self.settings = settings
+        self.calls.append('start'); self.settings = self.dispatched_settings = settings
         self.blocked('start'); return self.store
     def is_acquisition_running(self):
         self.calls.append('poll'); self.blocked('poll')

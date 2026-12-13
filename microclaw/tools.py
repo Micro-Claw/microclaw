@@ -12685,7 +12685,7 @@ def _mda_report(state, now):
     count_key = "images_accounted" if "count_unit" in state else "frames_accounted"
     return {key: state[key] for key in (
         "writer_completion", "dataset_path", "settings_that_ran", "settings_source",
-        "phase", "progress_meaning", "supervision", "diagnostics",
+        "phase", "progress_meaning", "supervision", "diagnostics", "mda_dialog_settings",
     )} | channel_report | {count_key: state["frames_accounted"], "outcome": outcome, "duration_breakdown": {
         "duration_s": duration, "phases": phases, "accounted_s": accounted,
         "unaccounted_s": duration - accounted,
@@ -12696,7 +12696,7 @@ def _mda_report(state, now):
                       "save_path": state["dataset_path"]}, **({"error": state["error"]} if outcome == "failed" and state.get("error") else {})}
 
 
-def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s,
+def _supervise_mda(manager, prepare, built, settings, *, runtime_s, startup_s, interval_s,
                    quiet_window, clock, wait, poll_s, cancel=None,
                    account=lambda: None, close=lambda: None,
                    notify=lambda event: None, expired=None, pause=None,
@@ -12712,6 +12712,7 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
                  dataset_path=None, outcome=None, diagnostics={"count": 0, "first": []},
                  writer_completion={"state": "not_reached"},
                  settings_that_ran=None, settings_source=None,
+                 mda_dialog_settings="not restored: no snapshot",
                  supervision={"runtime_ceiling_s": runtime_s,
                               "quiet_bound_s": max(quiet_window(0), interval_s * 5),
                               "largest_observed_gap_s": 0.0,
@@ -12748,6 +12749,38 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
 
     def worker():
         nonlocal last_progress, largest_gap, first_progress
+        snapshot = None
+
+        def start():
+            nonlocal snapshot
+            prepare()
+            try:
+                snapshot = manager.get_acquisition_settings()
+            except Exception as exc:
+                state["mda_dialog_settings"] = (
+                    f"not restored: snapshot failed: {type(exc).__name__}: {' '.join(str(exc).split())}"
+                )
+            if snapshot is not None:
+                state["mda_dialog_settings"] = "not restored: restoration pending"
+            return manager.run_acquisition_with_settings(built, False)
+
+        def restore_dialog():
+            if snapshot is not None:
+                try:
+                    running = manager.is_acquisition_running()
+                    if running is False:
+                        manager.set_acquisition_settings(snapshot)
+                        state["mda_dialog_settings"] = "restored"
+                    elif running is True:
+                        state["mda_dialog_settings"] = "not restored: engine is still running"
+                    else:
+                        state["mda_dialog_settings"] = "not restored: engine state is unreadable"
+                except Exception as exc:
+                    state["mda_dialog_settings"] = f"{type(exc).__name__}: {' '.join(str(exc).split())}"
+            notify({"type": "acquisition_diagnostic",
+                    "message": "MDA dialog settings: " + state["mda_dialog_settings"],
+                    "mda_dialog_settings": state["mda_dialog_settings"]})
+
         aborted = False
         try:
             notify({"type": "acquisition_construction", "source": "MMStudio MDA"})
@@ -12869,10 +12902,13 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
             state["outcome"] = "failed"
         finally:
             try:
-                state["finished_at"] = clock()
-                close()  # exclusive ownership, including after foreground expiry
+                restore_dialog()
             finally:
-                done.set()
+                try:
+                    state["finished_at"] = clock()
+                    close()  # exclusive ownership, including after foreground expiry
+                finally:
+                    done.set()
 
     waiter = threading.Thread(target=worker, name="microclaw-mda", daemon=True)
     try:
@@ -13001,10 +13037,9 @@ def _emit_mda(params: RecordedParams) -> str:
         + "if min(_mda_geometry) <= 0: raise ValueError('MDA camera geometry is unavailable')\n"
         + "_mda_image_bytes = math.prod(_mda_geometry)\n"
         + "_mda_save_preflight(_mda_input['save_dir'], _mda_image_bytes * _mda_count)\n"
-        + "def _mda_start():\n    _mda_prepare_save_dir(_mda_input['save_dir'])\n"
+        + "def _mda_prepare():\n    _mda_prepare_save_dir(_mda_input['save_dir'])\n"
         + exposure_write
-        + "    return _mda_manager.run_acquisition_with_settings(_mda_built, False)\n"
-        + "_mda_state = _supervise_mda(_mda_manager, _mda_start, _mda_values, runtime_s=_mda_runtime, "
+        + "_mda_state = _supervise_mda(_mda_manager, _mda_prepare, _mda_built, _mda_values, runtime_s=_mda_runtime, "
         + "startup_s=_mda_startup, interval_s=_mda_interval, "
         + f"quiet_window=lambda gap: max({DEFAULT.quiet_floor_s!r}, 5 * gap), "
         + "clock=timing_clock, clock_name=timing_clock_name(), wait=lambda done, seconds: done.wait(seconds), "
@@ -13103,11 +13138,10 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
     if not consent:
         reservation.close()
         return {"error": "User declined to run the MicroClaw-built MDA."}
-    def start():
+    def prepare():
         _mda_prepare_save_dir(settings["save_dir"])
         if not channels:
             ctrl.core.set_exposure(exposure_ms)
-        return manager.run_acquisition_with_settings(built, False)
 
     prepared = getattr(_ACQUISITION_EVENT_CONTEXT, "analysis_prepared", None)
     jobs = getattr(_ACQUISITION_EVENT_CONTEXT, "analysis_jobs", None)
@@ -13180,7 +13214,7 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
         raise failure
     try:
         state = _supervise_mda(
-            manager, start, current, runtime_s=runtime,
+            manager, prepare, built, current, runtime_s=runtime,
             startup_s=startup_s, interval_s=interval_s,
             quiet_window=lambda gap: _stall_quiet_s(gap, DEFAULT)[0],
             clock=_acquisition_monotonic, wait=_wait_acquisition_completion,

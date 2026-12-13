@@ -32,11 +32,12 @@ def test_fresh_builder_and_no_unnecessary_work(rig):
     assert result['settings_source'] == 'datastore summary metadata'
     assert manager.calls.count('start') == 1
     assert manager.calls.count('builder') == 1
-    assert 'settings' not in manager.calls
+    assert manager.calls == ['builder', 'settings', 'start', 'poll', 'poll',
+                             'run_settings', 'poll', 'restore_settings']
     assert ctrl.core.exposures == [10]
     for key in ('use_slices', 'use_channels', 'use_position_list', 'use_autofocus',
                 'use_custom_intervals', 'is_test_acquisition'):
-        assert manager.settings.values[key] is False
+        assert manager.dispatched_settings.values[key] is False
     assert result['duration_breakdown']['accounted_s'] >= 0
 
 
@@ -46,7 +47,7 @@ def test_frozen_is_not_flush(rig):
     result = tools.run_mda(ctrl, guard, settings=settings)
     assert result['writer_completion']['state'] == 'proved'
     assert manager.index_reads == 2
-    assert manager.calls.count('poll') == 3
+    assert manager.calls.count('poll') == 4
 
 
 def install_clock(monkeypatch, manager, step=1000):
@@ -81,6 +82,8 @@ def test_hung_call_keeps_one_worker_and_refuses_without_probe(rig, monkeypatch, 
     if block == 'poll': assert manager.calls.count('poll') == 1
     manager.release.set(); done.wait(5)
     assert done.is_set()
+    assert manager.restore_running == [False]
+    assert manager.calls[-3:] == ['run_settings', 'poll', 'restore_settings']
     if block == 'abort': assert manager.calls.count('abort') == 1
 
 
@@ -104,7 +107,8 @@ def test_cancel_continues_until_completion_once(rig, monkeypatch, interrupt):
                                          cancel=None if interrupt else cancel))
     assert result['outcome'] == 'cancelled', result
     assert manager.calls.count('abort') == 1
-    assert manager.calls[-1] == 'poll'
+    assert manager.calls[-3:] == ['run_settings', 'poll', 'restore_settings']
+    assert result['mda_dialog_settings'] == 'restored'
     assert result['frames_accounted'] == 2
 
 
@@ -397,7 +401,8 @@ def test_summary_settings_fallback_is_labelled(rig, monkeypatch):
     result = tools.run_mda(ctrl, guard, settings=settings)
     assert result['settings_source'] == 'manager current settings fallback'
     assert result['settings_that_ran']['num_frames'] == 2
-    assert manager.calls.count('settings') == 1
+    assert manager.calls.count('settings') == 2
+    assert manager.calls[-3:] == ['settings', 'poll', 'restore_settings']
 
 
 def test_mda_settings_required_by_schema_and_signature(rig):
@@ -436,7 +441,7 @@ def test_failed_abort_still_supervises_engine_and_writer(rig, monkeypatch):
     assert 'error' not in result
     assert result['diagnostics']['count'] == 1
     assert manager.calls.count('abort') == 1
-    assert manager.calls.count('poll') == 2
+    assert manager.calls.count('poll') == 3
     assert result['writer_completion']['state'] == 'proved'
     assert result['frames_accounted'] == 2
     assert not tools._acquisition_ledger(ctrl).in_flight
@@ -748,7 +753,7 @@ def test_mda_directory_writability_rechecked_after_consent(rig, monkeypatch):
     assert not tools._acquisition_ledger(ctrl).in_flight
 
 
-def test_mda_null_start_is_failed_without_polling(rig, monkeypatch):
+def test_mda_null_start_checks_idle_without_observation_retry(rig, monkeypatch):
     ctrl, manager, guard, settings = rig
     def declined(*args):
         manager.calls.append('start')
@@ -759,11 +764,11 @@ def test_mda_null_start_is_failed_without_polling(rig, monkeypatch):
     monkeypatch.setattr(tools, '_mda_poll_wait', no_retry)
     result = tools.run_mda(ctrl, guard, settings=settings)
     assert result['outcome'] == 'failed', result
-    assert 'poll' not in manager.calls
     assert 'Micro-Manager declined to start' in result['error']
     assert 'message that needs dismissing' in result['error']
-    assert 'poll' not in manager.calls
     assert result['writer_completion']['state'] == 'not_reached'
+    assert manager.calls == ['builder', 'settings', 'start', 'poll']
+    assert result['mda_dialog_settings'] == "not restored: engine is still running"
     assert not tools._acquisition_ledger(ctrl).in_flight
 
 
@@ -805,7 +810,8 @@ def test_supervisor_baseexception_preserves_missing_outcome_without_analysis(rig
         raise WorkerExit('worker exited')
     manager = rig[1]
     state = tools._supervise_mda(
-        manager, lambda: manager.store, {'save_mode': 'ND_TIFF'},
+        manager, lambda: None, type(manager.settings)({'root': rig[3]['save_dir']}),
+        {'save_mode': 'ND_TIFF'},
         runtime_s=100, startup_s=1, interval_s=0, quiet_window=lambda gap: 10,
         clock=tools._acquisition_monotonic, wait=lambda done, seconds: done.wait(seconds),
         poll_s=0.01, pause=interrupt, notify=events.append,
@@ -881,6 +887,22 @@ def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_
     from ndstorage import Dataset
 
     ctrl, manager, guard, settings = channel_rig
+    from tests.mda_fakes import ArrayList, ChannelSpec, Settings
+
+    def change_dialog_at_consent(prompt, **kw):
+        entered.append(prompt)
+        # Model operator changes made between building the run and its launch.
+        operator_specs = ArrayList()
+        operator_specs.add(ChannelSpec("Channel", "GFP", 17.0, True))
+        operator_specs.add(ChannelSpec("Channel", "RFP", 31.0, False))
+        manager.settings = Settings(dict(
+            prefix="operator", root="/operator/path", num_frames=17, interval_ms=700,
+            use_channels=True, channel_group="Channel", acq_order_mode=1, channels=operator_specs,
+        ))
+        dialog_before.update(tools._read_mda_settings(manager.settings))
+        return True
+
+    dialog_before = {}
     settings.update(save_mode=mode, interval_s=0.1)
     if presets:
         settings.update(channels=list(presets), exposure_ms=[13, 27][:len(presets)])
@@ -895,7 +917,7 @@ def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_
         return spec
     monkeypatch.setattr(ChannelSpecBuilder, "build", build_with_readback)
     entered = []
-    monkeypatch.setattr(tools, "CONFIRM_FN", lambda prompt, **kw: entered.append(prompt) or True)
+    monkeypatch.setattr(tools, "CONFIRM_FN", change_dialog_at_consent)
     preflight = []
     monkeypatch.setattr(tools, "_mda_save_preflight", lambda path, size: preflight.append(size))
     coordinates = [{"time": t, **({"channel": c} if presets else {})}
@@ -922,6 +944,10 @@ def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_
     result = json.loads(tools.execute_tool("run_mda", {"settings": settings}, ctrl, guard,
                                           acquisition_event_sink=notify))
     assert result["outcome"] == "completed", result
+    assert result["mda_dialog_settings"] == "restored"
+    assert manager.restore_running == [False]
+    assert manager.calls[-3:] == ["run_settings", "poll", "restore_settings"]
+    assert tools._read_mda_settings(manager.get_acquisition_settings()) == dialog_before
     assert result["datastore"]["image_count"] == count
     assert preflight == [count * 512]
     assert len(entered) == 1
@@ -933,8 +959,8 @@ def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_
     assert not ledger.in_flight
     if presets:
         assert input_exposures == settings["exposure_ms"]
-        assert manager.settings.acq_order_mode() == 0
-        assert manager.settings.channel_group() == "Channel"
+        assert manager.dispatched_settings.acq_order_mode() == 0
+        assert manager.dispatched_settings.channel_group() == "Channel"
         exposures = [15, 29][:len(presets)]
         assert observed_doses == [max(exposures), count * max(exposures)]
         assert ledger.illuminated_ms == result["charged_illuminated_ms"] == 2 * sum(exposures)
@@ -953,7 +979,7 @@ def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_
         assert result["supervision"]["runtime_ceiling_s"] == pytest.approx(
             max(1.5 * estimate, estimate + tools.DEFAULT.runtime_slack_s))
     else:
-        assert manager.settings.use_channels() is False
+        assert manager.dispatched_settings.use_channels() is False
         assert input_exposures == []
         assert observed_doses == [10, 20]
         assert ledger.illuminated_ms == 20
@@ -993,6 +1019,8 @@ def test_mda_short_and_incomplete_coverage(channel_rig, monkeypatch, tmp_path, c
     engine_outcome = "cancelled" if cancel else "completed"
     assert [event["outcome"] for event in events if event["type"] == "acquisition_finished"] == [engine_outcome]
     assert result["writer_completion"]["state"] == "proved"
+    assert result["mda_dialog_settings"] == "restored"
+    assert manager.restore_running == [False]
     ledger = tools._acquisition_ledger(ctrl)
     assert ledger.illuminated_ms == (len(coordinates) * 27 if channels else 10)
     assert ledger._reserved_illuminated_ms == 0
@@ -1175,7 +1203,8 @@ def test_mda_unreadable_coverage_uses_short_filesystem_retry(channel_rig, monkey
         assert result["outcome"] == "partial"
         assert "coverage_error" not in result
         assert reads == [0, 1]
-    assert manager.calls.count("poll") == manager.index_reads == 1
+    assert manager.index_reads == 1
+    assert manager.calls[-4:] == ["poll", "run_settings", "poll", "restore_settings"]
     assert not tools._acquisition_ledger(ctrl).in_flight
 
 
@@ -1203,3 +1232,72 @@ def test_mda_ndtiff_coverage_detects_physical_duplicate(channel_rig, monkeypatch
     assert result["writer_completion"]["state"] == "proved"
     assert result["images_accounted"] == 2
     assert result["charged_illuminated_ms"] == 54
+
+
+@pytest.mark.parametrize("running", [False, True, None])
+def test_mda_start_failure_restores_only_if_engine_idle(rig, monkeypatch, running):
+    ctrl, manager, guard, settings = rig
+    before = manager.settings
+    start = manager.run_acquisition_with_settings
+    manager.observations = [(running, 0, False, False)]
+    worker_calls = []
+    def track(name, method):
+        def logged(*args):
+            worker_calls.append((name, threading.get_ident()))
+            return method(*args)
+        return logged
+    def overwrite_then_raise(*args):
+        start(*args)
+        raise RuntimeError("start failed after overwrite")
+
+    for name, method in (
+        ("get_acquisition_settings", manager.get_acquisition_settings),
+        ("run_acquisition_with_settings", overwrite_then_raise),
+        ("is_acquisition_running", manager.is_acquisition_running),
+        ("set_acquisition_settings", manager.set_acquisition_settings),
+    ):
+        monkeypatch.setattr(manager, name, track(name, method))
+
+    result = tools.run_mda(ctrl, guard, settings)
+
+    assert result["outcome"] == "failed"
+    assert result["error"] == "RuntimeError: start failed after overwrite"
+    assert len({thread for _, thread in worker_calls}) == 1
+    assert worker_calls[0][1] != threading.get_ident()
+    assert manager.calls[:4] == ["builder", "settings", "start", "poll"]
+    if running is not False:
+        assert manager.restore_running == []
+        reason = "engine is still running" if running is True else "engine state is unreadable"
+        assert result["mda_dialog_settings"] == f"not restored: {reason}"
+        assert manager.settings is manager.dispatched_settings
+        assert manager.calls[-1] == "poll"
+    else:
+        assert result["mda_dialog_settings"] == "restored"
+        assert manager.settings is before
+        assert manager.restore_running == [False]
+        assert manager.calls[-1] == "restore_settings"
+
+
+def test_mda_dialog_restore_exception_is_diagnostic(rig):
+    ctrl, manager, guard, settings = rig
+    manager.restore_error = RuntimeError("GUI refresh failed\nbridge detail")
+    events = []
+    result = json.loads(tools.execute_tool("run_mda", {"settings": settings}, ctrl, guard,
+                                          acquisition_event_sink=events.append))
+    assert result["outcome"] == "completed"
+    assert result["mda_dialog_settings"] == "RuntimeError: GUI refresh failed bridge detail"
+    assert manager.restore_running == [False]
+    event, = [event for event in events if "mda_dialog_settings" in event]
+    assert event["type"] == "acquisition_diagnostic"
+    assert event["mda_dialog_settings"] == result["mda_dialog_settings"]
+
+
+def test_mda_failed_snapshot_is_diagnostic(rig, monkeypatch):
+    ctrl, manager, guard, settings = rig
+    def unavailable():
+        raise RuntimeError("get settings failed\nbridge detail")
+    monkeypatch.setattr(manager, "get_acquisition_settings", unavailable)
+    result = tools.run_mda(ctrl, guard, settings)
+    assert result["outcome"] == "completed"
+    assert result["mda_dialog_settings"] == "not restored: snapshot failed: RuntimeError: get settings failed bridge detail"
+    assert manager.restore_running == []

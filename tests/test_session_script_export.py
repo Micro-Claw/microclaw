@@ -5864,6 +5864,8 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
             return super().run_acquisition_with_settings(settings, block)
 
     manager = RecordingManager([(False, count, True, True)])
+    manager.settings.values.update(prefix="operator", num_frames=27, interval_ms=800)
+    operator_settings = manager.settings
     manager.store.get_save_path = lambda: str(path)
     root = tmp_path / "output"
     settings = dict(n_frames=2, interval_s=0, exposure_ms=10, name="run", save_dir=str(root))
@@ -5930,9 +5932,15 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
         assert root.is_dir()
         assert scope["_mda_state"]["outcome"] == "completed"
         assert scope["_mda_state"]["frames_accounted"] == count
-        assert manager.settings.use_channels() is channels
+        assert manager.dispatched_settings.use_channels() is channels
+        assert scope["_mda_state"]["mda_dialog_settings"] == "restored"
+        assert scope["_mda_state"]["settings_that_ran"]["num_frames"] == 2
+        assert manager.calls == ["builder", "settings", "start", "poll",
+                                 "run_settings", "poll", "restore_settings"]
+        assert manager.get_acquisition_settings() is operator_settings
+        assert manager.restore_running == [False]
         if channels:
-            specs = manager.settings.channels()
+            specs = manager.dispatched_settings.channels()
             assert [(specs.get(i).config(), specs.get(i).exposure()) for i in range(specs.size())] == [
                 ("DAPI", 15), ("Cy5", 29),
             ]
@@ -5952,5 +5960,4 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
                 ("prefix", "run"), ("interval_ms", 0), ("num_frames", 2),
             ]
             assert dispatches == [(scope["_mda_built"], False, [10])]
-            assert manager.calls == ["builder", "start", "poll"]
         assert ports == [5839] * (4 if channels else 1)
