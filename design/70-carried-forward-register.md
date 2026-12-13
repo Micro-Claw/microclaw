@@ -3665,7 +3665,8 @@ the model" as the actual blast radius.
 - **Why it matters** — a red Windows check on a PR that cannot have caused it costs a rerun and trains people to ignore the check.
 - **What a fix would look like** — for the first, make the test wait for the worker to be ready before interrupting, or assert on the undelivered entry's `reason`; for the second, find which handle holds `job.json` (a writer still open, or a reader racing the atomic replace).
 - **Where** — LOCAL (Windows CI).
-- **Importance** — LOW: n=1 each, passes on rerun.
+- **Recurred** — PR #76, run 49080341746, `windows-latest`, 2026-12-13. The first test failed again with the same `KeyError: 'message'`, 1 failed and 6136 passed. That commit also changed only `design/`, and the same branch's previous Windows run passed. This makes n=2 for that test.
+- **Importance** — LOW: n=2 for the first test and n=1 for the second. Both passed on rerun.
 - **Effort** — SMALL
 - **Provenance** — PR #69 CI, 2026-12-03.
 
