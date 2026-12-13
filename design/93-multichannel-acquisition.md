@@ -337,7 +337,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
 | 93a | `design93/93a-channels` | `8402925` | #76 | **closed 2026-12-13**: 1 review revision (4 findings); demo gate passed on round 1, 21/21 limbs, no product or gate defects; R71 closed, R185 opened |
-| 93b | `design93/93b-mda-channels` | `e6eeb46` | — | **open 2026-12-13**: takes R184 (operator, 2026-12-13): demo probe of `setAcquisitionSettings` first, restore only if the probe shows it is safe |
+| 93b | `design93/93b-mda-channels` | `e6eeb46` | #77 | **open 2026-12-13**: takes R184 (operator, 2026-12-13): demo probe of `setAcquisitionSettings` first, restore only if the probe shows it is safe |
 
 93b is independent of 93a.
 
