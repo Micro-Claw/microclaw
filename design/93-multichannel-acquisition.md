@@ -319,6 +319,24 @@ come from `report.json`, the CoreLogs and the datasets.
   round 3's probe never read the shutter and its arm f had hung unrestored.
   Round 4 read the shutter closed at entry, after every arm and at restore.
 
+## R184 probe (block 93b, demo machine, 2026-12-13)
+
+`setAcquisitionSettings` cannot be null-guarded away and is not the deadlock
+it resembles. In 2.0.3, `MMUIManager.getAcquisitionWindow()` builds the
+dialog when the manager is constructed, so `mdaDialog_` is never null.
+`updateGUIBlocking` is `invokeAndWait` from the bridge thread, which hangs
+only if the EDT is busy (javap, `MMJ_.jar`).
+
+`design/93-block93b-probe-r184.py` snapshot the settings and ran a 3-frame
+MDA, which overwrote 5–6 fields, then restored and read back. It did this in
+four states: dialog never opened or open, MDA viewer closed or open. **All 4
+arms restored every field exactly**, including a two-spec channel list, n=1
+each. The call returned in ≤ 0.016 s (one Windows clock tick), or 0.391 s
+with the viewer open and the dialog never opened. The bridge answered after
+every arm. The operator saw the original Count and Interval in the dialog
+each time. That check had no before-restore control, so a dialog that never
+repainted would also pass it. The measured fact is the engine read-back.
+
 ## Blocks
 
 | Block | Scope | Acceptance |
