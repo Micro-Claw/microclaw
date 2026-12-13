@@ -1124,7 +1124,9 @@ on an MDA datastore with its display open deadlocked MM 2.0.3's EDT
 restarted (design/93 93-P, 2026-12-12). Never close an MDA datastore over the
 bridge. To know when it is written, poll the files after freeze. Treat any call
 that ends in `updateGUIBlocking` or `invokeAndWait` as the same risk until a
-probe has run it.
+probe has run it. `setAcquisitionSettings` has been run that way (design/93
+93b): it restored the settings in four dialog/viewer states, n=1 each, and
+`run_mda` now calls it after the engine reads idle.
 
 **Never read `is_alive()` after a `Thread.join` that Ctrl-C can interrupt.** On
 CPython 3.12 an interrupted `join` releases the live thread's state lock and

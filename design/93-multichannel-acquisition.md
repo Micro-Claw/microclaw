@@ -355,7 +355,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
 | 93a | `design93/93a-channels` | `8402925` | #76 | **closed 2026-12-13**: 1 review revision (4 findings); demo gate passed on round 1, 21/21 limbs, no product or gate defects; R71 closed, R185 opened |
-| 93b | `design93/93b-mda-channels` | `e6eeb46` | #77 | **open 2026-12-13**: takes R184 (operator, 2026-12-13): demo probe of `setAcquisitionSettings` first, restore only if the probe shows it is safe |
+| 93b | `design93/93b-mda-channels` | `e6eeb46` | #77 | **closed 2026-12-13**: R184 probe 4/4 arms restored; 1 runner turn and 3 revisions (7 review findings, then R184, then the gate); demo gate passed on round 1, 36/36, with no product or gate defects; R184 closed, R186 and R187 opened |
 
 93b is independent of 93a.
 
@@ -368,6 +368,15 @@ is scored on them, so the R157 control is not needed and is dropped.
 - The exported script replayed all 7 datasets image for image. A copy with one recorded preset effect added refused before writing anything.
 - D5's "may batch" disclosure has no rig evidence: DemoCamera does not sequence, and the gate did not read the event sink.
 - **R71** is closed. Opened in ImageJ, the session's TIFF stack showed 6 flat planes, with no named channels or composite, as `agent.py`'s caveat says. The model also told the user so unprompted.
+
+**93b's demo gate, measured 2026-12-13 (n=1 per arm):**
+- Two channels (Cy5 13 ms, DAPI 27 ms) × 4 time points gave 8 images in each save mode. Every image carried its own channel's exposure, and the (time, channel) coverage was full.
+- The ledger charged 160 ms for each of those runs, 80 ms for the no-channel control, and 216 ms (8 × 27) for the cancelled run, under the stated largest-exposure rule.
+- The cancelled run latched Stop at image 4, 1.17 s in. The engine drained to 8 images, ending on a complete pair, and the result reported `partial`. That is design/88's ~1 s abort lag.
+- `final_channel` equalled `last_planned_channel` in every arm, including the cancelled one. 93-P had seen them differ after a cancel, so this is a second n=1, not a contradiction.
+- The dialog read back unchanged after all five arms, each of which had overwritten `prefix` and `root`.
+- The standalone replay rewrote M1–M4 image for image, restored the dialog, and stopped at M5's recorded refusal. A copy with one Cy5 effect altered refused before creating a dataset directory.
+- The driven session made one `run_mda` call with exactly the asked arguments. Its consent named 10 images and 200 ms, and it completed with 10 images.
 
 ## Not now
 

@@ -12314,3 +12314,45 @@ say which window takes the paste.
 cause not identified (R185). CI was green on Ubuntu and Windows. The demo gate
 passed on round 1 with 21 of 21 limbs and no product or gate defects. D5 has no
 rig evidence, because nothing on the demo machine batches.
+
+## design/93 block 93b — channels on `run_mda`, and R184 (PR #77)
+
+**A prompt constraint is satisfied literally, so ask for behaviour, not
+bytes.** The coordinator's prompt asked for a no-channel control "asserting
+that the emitted script is unchanged from today's". The runner delivered it
+by marking live source lines `# MDA channels` / `# MDA legacy:` and
+rewriting them at export. After that, a load-bearing line given the wrong
+comment would have vanished silently from every export. Review removed the
+markers, and the control now execs the script and compares its bridge calls.
+The defect was in the prompt. 93a had already accepted a non-identical
+one-channel export.
+
+**A new value in an outcome field crosses every boundary that field
+crosses.** `partial` was right for the tool result. It also reached the
+package observer, whose published protocol refuses anything outside
+`completed|failed|cancelled|unterminated`. The runner's tests never attached a
+package. Review found it by following `notify` to `validate_notification`.
+Before adding a value, grep every consumer of the field, including protocol
+validators.
+
+**Read the bytecode before writing the probe.** R184 feared a null dialog. In
+2.0.3 the dialog is built with the manager, so that could not happen; the
+real hazard was `invokeAndWait` on a busy EDT. The probe aimed at that and
+bounded every call. It restored all four states, and the restore went in
+after it. The probe's operator y/n answers had no before-restore control. The
+gate supplied one: an arm counts only when its run demonstrably overwrote the
+dialog.
+
+**A baseline taken in a tree someone is editing measures the edit.** The
+first full-suite baseline ran in the runner's worktree while it wrote
+`tools.py`, and reported 72 failures. Rerun on clean `main`, it reported 1,
+an environment gap: the primary venv lacks `jsonschema`.
+
+**Counts.** One runner turn and three revisions: 7 review findings including
+2 full-suite regressions, then R184, then the gate. Full suite 6196 passed,
+149 skipped. CI green on Ubuntu and Windows. The R184 probe passed 4/4 arms on
+round 1. The demo gate passed on round 1, 36/36, with no product or gate
+defects. The demo agent added two tooling notes: phases must run from a real
+terminal, because the Claude desktop app virtualizes `%LOCALAPPDATA%`; and
+`install.bat` fails while the MCP server holds the slot (R186). The export
+measured 790 lines per `run_mda` call (R187).

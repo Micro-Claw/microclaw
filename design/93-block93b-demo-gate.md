@@ -3,6 +3,12 @@
 Use Windows PowerShell 5.1 and Firefox. Keep Micro-Manager 2.0.3 open with
 the demo config and its bridge on port 4827.
 
+Run every phase in a real PowerShell window, not in an agent shell inside the
+Claude desktop app. That app virtualizes `%LOCALAPPDATA%`, so the evidence
+is invisible to the next phase. Quit Claude Desktop before step 0: its
+MicroClaw MCP server holds the slot's `microclaw.exe`, and `install.bat`
+fails (R186).
+
 ## 0. Install the branch
 
 ~~~powershell
