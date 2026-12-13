@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from microclaw import tools, completed_dataset
-from tests.test_mda_supervision import rig, install_clock
+from tests.test_mda_supervision import channel_rig, install_clock, rig, write_channel_dataset
 
 ATTACH = dict(adapter='lab/pkg:observe', release_digest='a' * 64, parameters={})
 
@@ -222,3 +222,28 @@ def test_worker_baseexception_cancels_job_without_relabelling_mda(rig, observer,
     assert failure_reported.wait(5)
     assert len(failures) == 1 and isinstance(failures[0], WorkerExit)
     assert not tools._acquisition_ledger(rig[0]).in_flight
+
+
+@pytest.mark.parametrize("cancel,invalid,tool_outcome,engine_outcome", [
+    (True, False, "partial", "cancelled"),
+    (False, False, "partial", "completed"),
+    (False, True, "failed", "completed"),
+])
+def test_channel_coverage_does_not_change_observer_outcome(
+    channel_rig, observer, monkeypatch, tmp_path, cancel, invalid, tool_outcome, engine_outcome,
+):
+    _, manager, _, settings = channel_rig
+    settings.update(channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+    path = tmp_path / "written"
+    write_channel_dataset(path, "ND_TIFF", [{"time": 0, "channel": 2 if invalid else 0}])
+    monkeypatch.setattr(manager.store, "get_save_path", lambda: str(path))
+    manager.observations = [(True, 1, False, False), (False, 1, True, True)]
+    token = threading.Event()
+    if cancel:
+        monkeypatch.setattr(tools, "_mda_poll_wait", lambda _: token.set())
+    events = []
+    result = execute(channel_rig, cancel=token, acquisition_event_sink=events.append)
+    assert result["outcome"] == tool_outcome
+    assert observer[0][0].events == [engine_outcome, "writer", "cancelled"]
+    assert [ev["outcome"] for ev in events if ev["type"] == "acquisition_finished"] == [engine_outcome]
+    assert manager.calls.count("abort") == int(cancel)

@@ -5828,29 +5828,13 @@ def test_omitted_exposure_matches_core_in_live_and_emitted_events(tmp_path, hook
     )
 
 
-def test_mda_no_channels_export_matches_pre_channel_source():
-    import hashlib
-
-    from microclaw.tools import RecordedParams, _emit_mda
-
-    params = RecordedParams({
-        "settings": dict(n_frames=2, interval_s=0, exposure_ms=10, name="run", save_dir="/data"),
-        "_export_safety_limits": {"exposure_ms": (0.0, 15.0)},
-    }, result={"outcome": "completed", "resolved_settings": {"root": "/data"}})
-    source = _emit_mda(params)
-    # SHA-256 of the source emitted by the 93a parent (9c441ccd).
-    assert hashlib.sha256(source.encode()).hexdigest() == (
-        "f5656faf7613b95ecfc02765fbb7a9efd69478eb338f1176cc6de0909baf65bc"
-    )
-
-
 @pytest.mark.parametrize("route", ["control", "dispatch", "changed", "geometry", "unavailable", "disk"])
 def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route):
     import builtins
     from types import SimpleNamespace
 
     from microclaw import tools
-    from tests.mda_fakes import Manager, PresetCore, Studio, java_object, static_class
+    from tests.mda_fakes import Builder, Manager, PresetCore, Studio, java_object, static_class
     from tests.test_mda_supervision import write_channel_dataset
 
     core = PresetCore()
@@ -5862,7 +5846,24 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
     coordinates = [{"time": t, **({"channel": c} if channels else {})}
                    for t in range(2) for c in range(2 if channels else 1)]
     write_channel_dataset(path, mode, coordinates)
-    manager = Manager([(False, count, True, True)])
+    builder_calls, dispatches, instances = [], [], []
+    class RecordingBuilder(Builder):
+        def __getattr__(self, name):
+            setter = super().__getattr__(name)
+            def record(value):
+                builder_calls.append((name, value.name() if name == "save_mode" else value))
+                return setter(value)
+            return record
+
+    class RecordingManager(Manager):
+        def sequence_settings_builder(self):
+            self.calls.append("builder")
+            return RecordingBuilder()
+        def run_acquisition_with_settings(self, settings, block):
+            dispatches.append((settings, block, list(core.exposures)))
+            return super().run_acquisition_with_settings(settings, block)
+
+    manager = RecordingManager([(False, count, True, True)])
     manager.store.get_save_path = lambda: str(path)
     root = tmp_path / "output"
     settings = dict(n_frames=2, interval_s=0, exposure_ms=10, name="run", save_dir=str(root))
@@ -5893,6 +5894,7 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
                 return Studio(manager)
             def instance(classpath, port):
                 ports.append(port)
+                instances.append(classpath)
                 return java_object(classpath, port=port)
             return SimpleNamespace(Core=lambda: core, Acquisition=object, Studio=studio,
                 multi_d_acquisition_events=lambda **kw: [], JavaObject=instance,
@@ -5941,4 +5943,14 @@ def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route
         else:
             assert core.exposures == [10]
             assert "images_planned" not in scope["_mda_state"]
+            assert instances == []
+            assert builder_calls == [
+                ("use_frames", True), ("use_slices", False), ("use_channels", False),
+                ("use_position_list", False), ("use_autofocus", False),
+                ("use_custom_intervals", False), ("is_test_acquisition", False),
+                ("save", True), ("save_mode", "ND_TIFF"), ("root", str(root)),
+                ("prefix", "run"), ("interval_ms", 0), ("num_frames", 2),
+            ]
+            assert dispatches == [(scope["_mda_built"], False, [10])]
+            assert manager.calls == ["builder", "start", "poll"]
         assert ports == [5839] * (4 if channels else 1)

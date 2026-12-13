@@ -401,13 +401,18 @@ def test_summary_settings_fallback_is_labelled(rig, monkeypatch):
 
 
 def test_mda_settings_required_by_schema_and_signature(rig):
-    from microclaw.tools_schema import TOOLS
+    from microclaw.tools_schema import MDA_SETTINGS_SCHEMA, TOOLS
+    assert "exposure_ms" not in MDA_SETTINGS_SCHEMA["required"]
+    assert not {"if", "then"} & MDA_SETTINGS_SCHEMA.keys()
     schema = next(t['input_schema'] for t in TOOLS if t['name'] == 'run_mda')
     assert schema['required'] == ['settings']
     assert set(schema['properties']) == {'settings', 'analysis'}
     ctrl, manager, guard, _ = rig
     with pytest.raises(TypeError, match='settings'):
         tools.run_mda(ctrl, guard)
+    settings = {key: value for key, value in rig[3].items() if key != "exposure_ms"}
+    with pytest.raises(ValueError, match="requires exposure_ms when channels is omitted"):
+        tools.run_mda(ctrl, guard, settings)
     assert not manager.calls
 
 
@@ -864,7 +869,9 @@ def channel_rig(rig, monkeypatch):
 
     ctrl, manager, guard, settings = rig
     ctrl.core = PresetCore()
-    monkeypatch.setattr(pycromanager, "JavaObject", java_object)
+    def probe_constructor(classpath, *, port):
+        return java_object(classpath, port=port)
+    monkeypatch.setattr(pycromanager, "JavaObject", probe_constructor)
     return ctrl, manager, guard, settings
 
 
@@ -983,7 +990,8 @@ def test_mda_short_and_incomplete_coverage(channel_rig, monkeypatch, tmp_path, c
     assert manager.calls.count("abort") == int(cancel)
     expected = ("failed" if wrong_axes else "partial") if channels else ("cancelled" if cancel else "completed")
     assert result["outcome"] == expected
-    assert [event["outcome"] for event in events if event["type"] == "acquisition_finished"] == [expected]
+    engine_outcome = "cancelled" if cancel else "completed"
+    assert [event["outcome"] for event in events if event["type"] == "acquisition_finished"] == [engine_outcome]
     assert result["writer_completion"]["state"] == "proved"
     ledger = tools._acquisition_ledger(ctrl)
     assert ledger.illuminated_ms == (len(coordinates) * 27 if channels else 10)
@@ -1129,3 +1137,69 @@ def test_mda_rollover_discloses_whole_time_points(channel_rig, monkeypatch, chan
     else:
         assert event["frames"] == 4
         assert "as early as frame 3" in event["clauses"][0]
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_mda_unreadable_coverage_uses_short_filesystem_retry(channel_rig, monkeypatch, tmp_path, permanent):
+    ctrl, manager, guard, settings = channel_rig
+    settings.update(n_frames=500, interval_s=100, channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+    path = tmp_path / "written"
+    write_channel_dataset(path, "ND_TIFF", [{"time": 0, "channel": 0}, {"time": 0, "channel": 1}])
+    monkeypatch.setattr(manager.store, "get_save_path", lambda: str(path))
+    manager.observations = [(False, 2, True, True)]
+    clock = [0.0]
+    reads = []
+    read_coordinates = tools._mda_channel_coordinates
+    def unavailable(*args):
+        reads.append(clock[0])
+        if permanent or len(reads) == 1:
+            raise OSError("coverage metadata unreadable")
+        return read_coordinates(*args)
+    def pause(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(tools, "_mda_channel_coordinates", unavailable)
+    monkeypatch.setattr(tools, "_acquisition_monotonic", lambda: clock[0])
+    monkeypatch.setattr(tools, "_mda_poll_wait", pause)
+    monkeypatch.setattr(tools, "_ACQUISITION_POLL_S", 1.0)
+
+    result = tools.run_mda(ctrl, guard, settings)
+
+    assert result["dataset_path"] == str(path)
+    assert result["writer_completion"]["state"] == "proved"
+    assert result["charged_illuminated_ms"] == 54
+    if permanent:
+        assert result["outcome"] == "failed"
+        assert result["coverage_error"] == "OSError: coverage metadata unreadable"
+        assert reads == [0, 1, 2, 3]
+    else:
+        assert result["outcome"] == "partial"
+        assert "coverage_error" not in result
+        assert reads == [0, 1]
+    assert manager.calls.count("poll") == manager.index_reads == 1
+    assert not tools._acquisition_ledger(ctrl).in_flight
+
+
+def test_mda_ndtiff_coverage_detects_physical_duplicate(channel_rig, monkeypatch, tmp_path):
+    from ndstorage import Dataset
+
+    ctrl, manager, guard, settings = channel_rig
+    settings.update(n_frames=1, channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+    path = tmp_path / "written"
+    axes = [{"time": 0, "channel": 0}, {"time": 0, "channel": 1}]
+    write_channel_dataset(path, "ND_TIFF", axes)
+    index = path / "NDTiff.index"
+    records = index.read_bytes()
+    index.write_bytes(records + records)
+    reader = Dataset(str(path))
+    try:
+        # ndstorage collapses duplicates even though the physical index contains four records.
+        assert sorted(reader.get_image_coordinates_list(), key=lambda row: row["channel"]) == axes
+    finally:
+        reader.close()
+    monkeypatch.setattr(manager.store, "get_save_path", lambda: str(path))
+    manager.observations = [(False, 2, True, True)]
+    result = tools.run_mda(ctrl, guard, settings)
+    assert result["outcome"] == "failed"
+    assert result["writer_completion"]["state"] == "proved"
+    assert result["images_accounted"] == 2
+    assert result["charged_illuminated_ms"] == 54
