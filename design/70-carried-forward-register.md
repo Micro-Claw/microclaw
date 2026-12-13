@@ -134,6 +134,8 @@ Rows added since the triage:
 | `R183` | PR #72's CI run and PR #73's temporary cap, 2026-12-04 |
 | `R184` | `design/93` block 93-P's demo probes, scored from artifacts 2026-12-12 |
 | `R185` | `design/93` block 93a's review, 2026-12-13 |
+| `R186` | `design/93` block 93b's demo gate, the demo machine's report on PR #77, 2026-12-13 |
+| `R187` | `design/93` block 93b's demo gate, scored from artifacts 2026-12-13 |
 
 
 ## The work queue
@@ -240,6 +242,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R89` | [The PFS offset fine-tune is a hand-driven loop with no tool](#r89) | MEDIUM | MEDIUM |  |
 | `R90` | [arrival_unverifiable is saturated for every image-autofocus sweep](#r90) | LOW | SMALL |  |
 | `R185` | [A real-interrupt test hung once in a full-suite run and was never reproduced](#r185) | LOW | SMALL |  |
+| `R187` | [An exported script repeats the whole MDA runtime once per `run_mda` call](#r187) | LOW | SMALL |  |
 | ~~`R91`~~ | ~~[A property sweep discards the Z positions of every value it did not match](#r91)~~ | — | — | **CLOSED 2026-09-05 by `design/76` block 76a** |
 | `R92` | [A property sweep is one linear pass, so a blind band search costs range/step planes](#r92) | MEDIUM | MEDIUM |  |
 | `R93` | [Should a sweep refuse a post-engage value while the lock is disengaged?](#r93) | MEDIUM | SMALL |  |
@@ -292,7 +295,8 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R171` | [After approving a long job, the model's reply does not say it is running or how to stop it](#r171) | LOW | SMALL |  |
 | ~~`R178`~~ | ~~[Setup through Desktop writes the bounds into Desktop's package folder, which only Desktop can see](#r178)~~ | — | — | **CLOSED 2026-12-04 by `design/92` 92f (PR #70)** |
 | `R179` | [A card's decision arrives after the model's turn, so its reply describes the card as pending](#r179) | MEDIUM | SMALL |  |
-| `R184` | [`run_mda` replaces the operator's MDA dialog settings with the run's](#r184) | MEDIUM | SMALL |  |
+| ~~`R184`~~ | ~~[`run_mda` replaces the operator's MDA dialog settings with the run's](#r184)~~ | — | — | **CLOSED 2026-12-13 by `design/93` 93b (PR #77)** |
+| `R186` | [`install.bat` fails while Claude Desktop's MicroClaw MCP server is running](#r186) | MEDIUM | SMALL |  |
 | `R181` | [The card's 300 s window was 6 s from expiring when a person approved after reading the YAML](#r181) | LOW | SMALL |  |
 | `R156` | [Opening freshly written files costs ~30 ms each on the demo machine](#r156) | LOW | SMALL |  |
 
@@ -3741,6 +3745,7 @@ the model" as the actual blast radius.
 
 ### R184 — `run_mda` replaces the operator's MDA dialog settings with the run's
 
+- **Status** — **CLOSED 2026-12-13 by 93b (PR #77).** The fix this row proposed did not deadlock. A probe ran `setAcquisitionSettings` in four dialog/viewer states and every field was restored, n=1 each (design/93 § R184 probe). `run_mda` now snapshots the settings before dispatch and restores them once the engine reads idle. The result reports `mda_dialog_settings`. On the demo gate, the dialog read back unchanged after all five arms, each of which had overwritten it, and after the standalone replay.
 - **What happened** — design/93's P2 probe captured `AcquisitionManager.getAcquisitionSettings()` before and after calling `runAcquisitionWithSettings`, in 2 of 2 rounds on the demo machine. Afterwards the dialog held the run's root, prefix, channels, `numFrames` (1000 → 20), `intervalMs` (0 → 500) and `useChannels`. `run_mda` (design/88) uses the same call.
 - **Why it matters** — the user owns the session. A user who set up an MDA by hand and then asked MicroClaw for a run gets their setup back as MicroClaw's.
 - **What a fix would look like** — snapshot the settings before the run and put them back after it with `setAcquisitionSettings`. In MM 2.0.3 that call runs `AcqControlDlg.updateGUIBlocking()` on a `mdaDialog_` field that may be null, and it blocks on the EDT, the same shape as the `Datastore.close` deadlock 93-P hit. Probe it on the demo machine before any product code relies on it: dialog never opened, dialog open, MDA display open. If it can't be made safe, say in the result that the dialog now holds the run's settings.
@@ -3760,3 +3765,23 @@ the model" as the actual blast radius.
 - **Importance** — LOW
 - **Effort** — SMALL
 - **Provenance** — `design/93` 93a review, PR #76, 2026-12-13.
+
+### R186 — `install.bat` fails while Claude Desktop's MicroClaw MCP server is running
+
+- **What happened** — at block 93b's demo gate step 0, `install.bat` failed with `os error 32` because Claude Desktop's MicroClaw MCP server (design/92) held `env-b\Scripts\microclaw.exe`. Stopping the server let the install finish. This is the demo machine agent's report on PR #77. The error text is not in the evidence folder. n=1.
+- **Why it matters** — reinstalling is the documented recovery path, and since design/92 a running MCP server is an ordinary state. A recovery path must survive the state that made recovery necessary (CLAUDE.md, the updater rules). The runbook step said to close MicroClaw's console and launcher, and nothing said the MCP server had to go too.
+- **What a fix would look like** — `install.bat` names the process holding the slot, or tells the user to quit Claude Desktop, before it rebuilds. Check whether update staging, which writes to the inactive slot, is affected at all.
+- **Where** — DEMO.
+- **Importance** — MEDIUM
+- **Effort** — SMALL
+- **Provenance** — `design/93` 93b demo gate, PR #77, 2026-12-13.
+
+### R187 — An exported script repeats the whole MDA runtime once per `run_mda` call
+
+- **What happened** — 93b's gate exported a session with four emitted `run_mda` calls as a 3,154-line `routine.py`: about 790 lines per call, with four copies of `_supervise_mda` and `_build_mda_settings`. Each emitted call inlines its runtime in full. That predates 93b, whose channel helpers and dialog restore are now part of every copy. Measured on one export.
+- **Why it matters** — a script a user takes away is meant to be read. The runtime is identical across calls, so its repetition is length without information.
+- **What a fix would look like** — emit each inlined function once per script and each call as its settings plus a call. Check that `test_emitted_inline_defines_every_name_it_uses` still holds for a session that mixes tools.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/93` 93b demo gate, PR #77, 2026-12-13.

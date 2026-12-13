@@ -165,7 +165,7 @@ def _mcp_tool(name, description, fields=None, meta=None):
     })
 
 
-CARRIED_PROGRESS = ("frames_accounted", "frames_planned", "dataset_path")
+CARRIED_PROGRESS = ("frames_accounted", "frames_planned", "dataset_path", "count_unit")
 STOP_NOTE = ("The run did not stop: this tool does not check Stop while it acquires, "
              "or it had already finished.")
 
@@ -286,9 +286,11 @@ class _Job:
             extras["stop_honoured"] = self.honoured_stop()
             if not extras["stop_honoured"]:
                 extras["stop_note"] = STOP_NOTE
-        frames = (self.progress or {}).get("frames_accounted")
-        if isinstance(frames, int):
-            extras["frames_accounted"] = frames
+        progress = self.progress or {}
+        count = progress.get("frames_accounted")
+        count_key = "images_accounted" if progress.get("count_unit") == "images" else "frames_accounted"
+        if isinstance(count, int):
+            extras[count_key] = count
         if self.disclosures:
             extras["disclosures"] = self.disclosures
         if isinstance(result, str):
@@ -297,8 +299,8 @@ class _Job:
             except json.JSONDecodeError:
                 payload = None
             if isinstance(payload, dict):
-                if "frames_accounted" in payload:
-                    extras.pop("frames_accounted", None)   # the tool's own count wins
+                if count_key in payload:
+                    extras.pop(count_key, None)   # the tool's own count wins
                 return _result(payload | extras)
             result = [{"type": "text", "text": result}]
         return _result([*result, {"type": "text", "text": json.dumps(extras, default=str)}])

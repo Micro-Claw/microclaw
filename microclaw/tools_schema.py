@@ -1,19 +1,5 @@
 from typing import Any
 
-MDA_SETTINGS_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "properties": {
-        "n_frames": {"type": "integer", "minimum": 1},
-        "interval_s": {"type": "number", "minimum": 0, "description": "Seconds between frames; 0 runs one continuous burst. Unlike run_timelapse, a zero-interval run_mda still stops: Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests an abort. The web UI abort took about a second (measured on the demo machine, 2026-10-17)."},
-        "exposure_ms": {"type": "number", "exclusiveMinimum": 0},
-        "name": {"type": "string"},
-        "save_dir": {"type": "string", "description": "Required; resolved within the configured workspace before hardware effects."},
-        "save_mode": {"type": "string", "enum": ["ND_TIFF", "MULTIPAGE_TIFF", "SINGLEPLANE_TIFF_SERIES"], "default": "ND_TIFF", "description": "ND_TIFF: NDTiff (default); MULTIPAGE_TIFF: Image stack file (OME-TIFF stacks, new file every 4 GiB); SINGLEPLANE_TIFF_SERIES: Separate image files (one TIFF per image)."},
-    },
-    "required": ["n_frames", "interval_s", "exposure_ms", "name", "save_dir"],
-}
-
-
 ANALYSIS_TOOLS = frozenset({
     'run_mda', 'run_zstack', 'run_timelapse', 'run_multiposition_acquisition',
     'run_tile_acquisition', 'run_multiposition_with_autofocus', 'run_adaptive_survey',
@@ -42,6 +28,26 @@ _CHANNEL_EXPOSURE_SCHEMA = {
     ],
     "description": "Exposure in ms for every image or one value per channel. Omit to use current exposure.",
 }
+MDA_SETTINGS_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "n_frames": {"type": "integer", "minimum": 1, "description": "Time points. Each point saves one image per requested channel."},
+        "interval_s": {"type": "number", "minimum": 0, "description": "Seconds between time points; 0 runs one continuous burst. Unlike run_timelapse, a zero-interval run_mda still stops: Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests an abort. The web UI abort took about a second (measured on the demo machine, 2026-10-17)."},
+        "channels": {**_CHANNELS_SCHEMA, "description": _CHANNELS_SCHEMA["description"] + " Duplicate presets are refused."},
+        "exposure_ms": {**_CHANNEL_EXPOSURE_SCHEMA, "description": (
+            "Finite positive exposure in ms for every image, or one value per channel in order. "
+            "An exposure list requires channels and must match its length. "
+            "Required when channels is omitted. Otherwise omission uses the current Core exposure."
+        )},
+        "name": {"type": "string"},
+        "save_dir": {"type": "string", "description": "Required; resolved within the configured workspace before hardware effects."},
+        "save_mode": {"type": "string", "enum": ["ND_TIFF", "MULTIPAGE_TIFF", "SINGLEPLANE_TIFF_SERIES"], "default": "ND_TIFF", "description": "ND_TIFF: NDTiff (default); MULTIPAGE_TIFF: Image stack file (OME-TIFF stacks, new file every 4 GiB); SINGLEPLANE_TIFF_SERIES: Separate image files (one TIFF per image)."},
+    },
+    "required": ["n_frames", "interval_s", "name", "save_dir"],
+}
+
+
+
 _CHANNELS_FIRST_SCHEMA = {
     "type": "boolean", "default": False,
     "description": "With two or more channels and a Z sweep, take a full stack per channel. By default, take all channels at each plane.",
@@ -2371,12 +2377,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "run_mda",
         "description": (
-            "Run a supervised Studio MDA from fresh time-lapse settings. "
-            "Requires one acquisition confirmation. Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort, and MicroClaw keeps supervising until the dataset is finished."
+            "Run a supervised Studio time-lapse with optional Channel presets at each time point. "
+            "Requires one acquisition confirmation. Stop in the chat host or web UI, microclaw_stop, or Ctrl-C requests a mid-run abort, and MicroClaw keeps supervising until the dataset is finished. "
+            "After the run, MicroClaw restores the MDA dialog settings captured just before launch."
         ),
         "input_schema": {"type": "object", "additionalProperties": False,
             "properties": {
-                "settings": {**MDA_SETTINGS_SCHEMA, "description": "Required keys: positive integer n_frames, finite nonnegative interval_s, finite positive exposure_ms, string name and string save_dir (confined to the configured workspace). Unknown keys refuse. save_mode must be ND_TIFF (default), MULTIPAGE_TIFF or SINGLEPLANE_TIFF_SERIES."},
+                "settings": {**MDA_SETTINGS_SCHEMA, "description": "Supply n_frames, interval_s, name and a workspace save_dir. Supply exposure_ms when channels is omitted. Each time point runs the requested presets in list order."},
             },
             "required": ["settings"]},
     },

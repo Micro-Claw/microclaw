@@ -935,7 +935,8 @@ def test_a_confirm_with_no_stream_bound_denies(session):
 def test_browser_renders_acquisition_progress_in_the_pending_status(client):
     html = client.get("/").text
     assert 'case "acquisition_progress"' in html
-    assert "`frames ${accounted} / ${planned}`" in html
+    assert '`${ev.count_unit === "images" ? "images" : "frames"} ${accounted} / ${planned}`' in html
+    assert 'ev.count_unit === "images" ? "images"' in html
 
 
 def test_browser_poll_lifetime_and_timeout_resolution_are_wired_once(client):

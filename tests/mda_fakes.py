@@ -17,6 +17,75 @@ class JavaList:
     def __iter__(self): raise TypeError('Java collection is not iterable')
 
 
+class ArrayList(JavaList):
+    def __init__(self):
+        super().__init__([])
+
+    def add(self, value):
+        self.values.append(value)
+        return True
+
+
+class ChannelSpec:
+    # P2 read_spec, and the useChannel field observed by the design/32 probe.
+    def __init__(self, group, preset, exposure, enabled):
+        self.channelGroup = group
+        self.useChannel = enabled
+        self._preset = preset
+        self._exposure = exposure
+
+    def channel_group(self): return self.channelGroup
+    def config(self): return self._preset
+    def exposure(self): return self._exposure
+
+
+class ChannelSpecBuilder:
+    def __init__(self):
+        self.group = self.preset = ""
+        self.ms = 10.0
+        self.enabled = True
+
+    def channel_group(self, value):
+        self.group = value
+        return self
+
+    def config(self, value):
+        self.preset = value
+        return self
+
+    def exposure(self, value):
+        self.ms = value
+        return self
+
+    def use_channel(self, value):
+        self.enabled = value
+        return self
+
+    def build(self):
+        return ChannelSpec(self.group, self.preset, self.ms, self.enabled)
+
+
+def java_object(classpath, args=None, *, port):
+    assert not args
+    return {
+        "java.util.ArrayList": ArrayList,
+        "org.micromanager.acquisition.ChannelSpec$Builder": ChannelSpecBuilder,
+    }[classpath]()
+
+
+class PropertySetting:
+    def __init__(self, device, property_name, value):
+        self.device, self.property_name, self.value = device, property_name, value
+
+    def get_device_label(self): return self.device
+    def get_property_name(self): return self.property_name
+    def get_property_value(self): return self.value
+
+
+class Configuration(JavaList):
+    def get_setting(self, i): return self.get(i)
+
+
 class SaveMode:
     # Deliberately inherit object.__str__/__repr__, as pyjavaz does.
     def __init__(self, name): self._name = name
@@ -78,7 +147,7 @@ class Settings:
         self._save_mode_reads.append(mode)
         return mode
     def slices(self): return JavaList([0., 1.])
-    def channels(self): return JavaList()
+    def channels(self): return self.values.get("channels", JavaList())
     def copy_builder(self):
         builder = Builder()
         builder.values.update(self.values)
@@ -89,7 +158,8 @@ class Builder:
     def __init__(self): self.values = {}
     def __getattr__(self, name):
         if name in {'num_frames', 'interval_ms', 'use_frames', 'use_slices',
-            'use_channels', 'use_position_list', 'use_autofocus', 'save',
+            'use_channels', 'channels', 'channel_group', 'acq_order_mode',
+            'use_position_list', 'use_autofocus', 'save',
             'save_mode', 'root', 'prefix', 'use_custom_intervals', 'is_test_acquisition'}:
             def set_value(value):
                 self.values[name] = value
@@ -107,14 +177,20 @@ class Store:
         self.manager.frozen_reads += 1
         return self.manager.observation[2]
     def get_summary_metadata(self):
-        return SimpleNamespace(get_sequence_settings=lambda: self.manager.settings)
+        def get_sequence_settings():
+            self.manager.calls.append("run_settings")
+            return self.manager.dispatched_settings
+        return SimpleNamespace(get_sequence_settings=get_sequence_settings)
 
 
 class Manager:
-    def __init__(self, observations=None, block=None):
+    def __init__(self, observations=None, block=None, restore_error=None):
         self.observations = list(observations or [(True, 1, False, False), (False, 2, True, True)])
         self.observation = self.observations[0]
         self.settings = Settings()
+        self.dispatched_settings = None
+        self.restore_error = restore_error
+        self.restore_running = []
         self.store = Store(self)
         self.calls = []; self.frozen_reads = 0; self.index_reads = 0
         self.block = block
@@ -128,12 +204,18 @@ class Manager:
         self.calls.append('builder'); return Builder()
     def get_acquisition_settings(self):
         self.calls.append('settings'); return self.settings
+    def set_acquisition_settings(self, settings):
+        self.calls.append("restore_settings")
+        self.restore_running.append(self.observation[0])
+        if self.restore_error is not None:
+            raise self.restore_error
+        self.settings = settings
     def run_acquisition_with_settings(self, settings, block):
         assert block is False
         if not os.path.isdir(settings.values['root']) or not os.access(settings.values['root'], os.W_OK):
             self.calls.append('modal_dialog')
             raise AssertionError('Micro-Manager would show a root-directory modal dialog')
-        self.calls.append('start'); self.settings = settings
+        self.calls.append('start'); self.settings = self.dispatched_settings = settings
         self.blocked('start'); return self.store
     def is_acquisition_running(self):
         self.calls.append('poll'); self.blocked('poll')
@@ -168,3 +250,31 @@ class Core:
 def static_class(port, classpath):
     assert classpath == 'org.micromanager.data.Datastore$SaveMode'
     return java_lang_Class()
+
+
+class PresetCore(Core):
+    def __init__(self):
+        super().__init__()
+        self.presets = {
+            "DAPI": [("Wheel", "Label", "DAPI")],
+            "Cy5": [("Wheel", "Label", "Cy5")],
+        }
+        self.final_preset = "DAPI"
+        self.final_reads = 0
+
+    def get_available_configs(self, group):
+        assert group == "Channel"
+        return JavaList(list(self.presets))
+
+    def get_config_data(self, group, preset):
+        assert group == "Channel"
+        return Configuration([PropertySetting(*entry) for entry in self.presets[preset]])
+
+    def get_current_config(self, group):
+        assert group == "Channel"
+        self.final_reads += 1
+        return self.final_preset
+
+    def get_camera_device(self): return "Camera"
+    def get_focus_device(self): return "Z"
+    def get_xy_stage_device(self): return "XY"

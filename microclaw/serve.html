@@ -788,7 +788,7 @@
         const accounted = Number(ev.frames_accounted).toLocaleString();
         const planned = ev.frames_planned == null
           ? "?" : Number(ev.frames_planned).toLocaleString();
-        pendingProgress = `frames ${accounted} / ${planned}`;
+        pendingProgress = `${ev.count_unit === "images" ? "images" : "frames"} ${accounted} / ${planned}`;
         if (ev.phase === "finalizing") pendingProgress += " · finalizing dataset";
         else if (ev.phase === "acquiring") pendingProgress += " · acquiring";
         if (ev.analysis_metrics) {

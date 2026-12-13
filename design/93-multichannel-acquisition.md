@@ -191,10 +191,13 @@ effect** (finding 4).
 
 **D8 — `run_mda` builds `ChannelSpec`s** (findings 5, 6, 11).
 
-- **Settings:** settings gain `channels` and `exposure_ms` per D1, and
-  `channels_first` per D2 if P2b settles the mapping.
+- **Settings:** settings gain `channels` and `exposure_ms` per D1.
+  `run_mda` has no slices, so it omits `channels_first` and sets
+  `acq_order_mode=0` explicitly when channels are enabled.
 - **Specs:** each `ChannelSpec` gets `channelGroup`, `config` and an
   **explicit** `exposure` (fact 3). Colour stays at its default.
+  With channels enabled, the runner skips the Core exposure write because
+  P2a showed that Studio uses the spec exposures.
 - **Bridge construction:**
   - Instances (`ChannelSpec$Builder`, `java.util.ArrayList`) go through the
     existing `JavaObject` constructor path (`controller.py:771`).
@@ -316,13 +319,31 @@ come from `report.json`, the CoreLogs and the datasets.
   round 3's probe never read the shutter and its arm f had hung unrestored.
   Round 4 read the shutter closed at entry, after every arm and at restore.
 
+## R184 probe (block 93b, demo machine, 2026-12-13)
+
+`setAcquisitionSettings` cannot be null-guarded away and is not the deadlock
+it resembles. In 2.0.3, `MMUIManager.getAcquisitionWindow()` builds the
+dialog when the manager is constructed, so `mdaDialog_` is never null.
+`updateGUIBlocking` is `invokeAndWait` from the bridge thread, which hangs
+only if the EDT is busy (javap, `MMJ_.jar`).
+
+`design/93-block93b-probe-r184.py` snapshot the settings and ran a 3-frame
+MDA, which overwrote 5–6 fields, then restored and read back. It did this in
+four states: dialog never opened or open, MDA viewer closed or open. **All 4
+arms restored every field exactly**, including a two-spec channel list, n=1
+each. The call returned in ≤ 0.016 s (one Windows clock tick), or 0.391 s
+with the viewer open and the dialog never opened. The bridge answered after
+every arm. The operator saw the original Count and Interval in the dialog
+each time. That check had no before-restore control, so a dialog that never
+repainted would also pass it. The measured fact is the engine read-back.
+
 ## Blocks
 
 | Block | Scope | Acceptance |
 |---|---|---|
 | **93-P** | P1, P2 | demo machine, operator-run; findings folded into this note |
 | **93a** | D1–D7, D9, D10 on the pycro-manager tools: helper, validation order, plans, ledger, disclosures, refusals, emitters, record translation, descriptions | Tests **exec** emitted scripts built from real session-record shapes (including a recorded `channel`) against bridge-shaped fakes, through refusal as well as dispatch. Also: ledger charges under mixed exposure, full and partial; hook/capability refusal parameterized over `HOOK_CAPABILITY_ARGS` × every tool, asserting no move or exposure write happened; refusal of a geometry-changing preset before the first move; a one-channel control for every assertion. Demo gate: a 2-channel z-stack at 2 positions, one dataset per acquisition group with a `channel` axis, exported script re-run. |
-| **93b** | D8, D9, D10 on `run_mda` | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
+| **93b** | D8, D9, D10 on `run_mda`, and R184 after its probe | Demo gate: 2 channels × N frames with mixed exposure in each save mode; image count = product; consent names presets and exposures from read-back; a cancelled run reports `partial` with its dataset readable; exported script re-run. |
 
 **93-P scope note:** the probes score correctness of channel switching and
 bridge shapes, not cadence. Durations are recorded for the reader, and no limb
@@ -334,6 +355,7 @@ is scored on them, so the R157 control is not needed and is dropped.
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
 | 93a | `design93/93a-channels` | `8402925` | #76 | **closed 2026-12-13**: 1 review revision (4 findings); demo gate passed on round 1, 21/21 limbs, no product or gate defects; R71 closed, R185 opened |
+| 93b | `design93/93b-mda-channels` | `e6eeb46` | #77 | **closed 2026-12-13**: R184 probe 4/4 arms restored; 1 runner turn and 3 revisions (7 review findings, then R184, then the gate); demo gate passed on round 1, 36/36, with no product or gate defects; R184 closed, R186 and R187 opened |
 
 93b is independent of 93a.
 
@@ -346,6 +368,15 @@ is scored on them, so the R157 control is not needed and is dropped.
 - The exported script replayed all 7 datasets image for image. A copy with one recorded preset effect added refused before writing anything.
 - D5's "may batch" disclosure has no rig evidence: DemoCamera does not sequence, and the gate did not read the event sink.
 - **R71** is closed. Opened in ImageJ, the session's TIFF stack showed 6 flat planes, with no named channels or composite, as `agent.py`'s caveat says. The model also told the user so unprompted.
+
+**93b's demo gate, measured 2026-12-13 (n=1 per arm):**
+- Two channels (Cy5 13 ms, DAPI 27 ms) × 4 time points gave 8 images in each save mode. Every image carried its own channel's exposure, and the (time, channel) coverage was full.
+- The ledger charged 160 ms for each of those runs, 80 ms for the no-channel control, and 216 ms (8 × 27) for the cancelled run, under the stated largest-exposure rule.
+- The cancelled run latched Stop at image 4, 1.17 s in. The engine drained to 8 images, ending on a complete pair, and the result reported `partial`. That is design/88's ~1 s abort lag.
+- `final_channel` equalled `last_planned_channel` in every arm, including the cancelled one. 93-P had seen them differ after a cancel, so this is a second n=1, not a contradiction.
+- The dialog read back unchanged after all five arms, each of which had overwritten `prefix` and `root`.
+- The standalone replay rewrote M1–M4 image for image, restored the dialog, and stopped at M5's recorded refusal. A copy with one Cy5 effect altered refused before creating a dataset directory.
+- The driven session made one `run_mda` call with exactly the asked arguments. Its consent named 10 images and 200 ms, and it completed with 10 images.
 
 ## Not now
 

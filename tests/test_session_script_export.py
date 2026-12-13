@@ -5826,3 +5826,138 @@ def test_omitted_exposure_matches_core_in_live_and_emitted_events(tmp_path, hook
     assert [event.get("exposure") for event in live_events] == (
         [41, 41] if len(channels) == 2 else [None]
     )
+
+
+@pytest.mark.parametrize("route", ["control", "dispatch", "changed", "geometry", "unavailable", "disk"])
+def test_mda_channel_export_executes_and_preflights(tmp_path, monkeypatch, route):
+    import builtins
+    from types import SimpleNamespace
+
+    from microclaw import tools
+    from tests.mda_fakes import Builder, Manager, PresetCore, Studio, java_object, static_class
+    from tests.test_mda_supervision import write_channel_dataset
+
+    core = PresetCore()
+    core._creation_port = 5839
+    channels = route != "control"
+    count = 4 if channels else 2
+    mode = "ND_TIFF"
+    path = tmp_path / "written"
+    coordinates = [{"time": t, **({"channel": c} if channels else {})}
+                   for t in range(2) for c in range(2 if channels else 1)]
+    write_channel_dataset(path, mode, coordinates)
+    builder_calls, dispatches, instances = [], [], []
+    class RecordingBuilder(Builder):
+        def __getattr__(self, name):
+            setter = super().__getattr__(name)
+            def record(value):
+                builder_calls.append((name, value.name() if name == "save_mode" else value))
+                return setter(value)
+            return record
+
+    class RecordingManager(Manager):
+        def sequence_settings_builder(self):
+            self.calls.append("builder")
+            return RecordingBuilder()
+        def run_acquisition_with_settings(self, settings, block):
+            dispatches.append((settings, block, list(core.exposures)))
+            return super().run_acquisition_with_settings(settings, block)
+
+    manager = RecordingManager([(False, count, True, True)])
+    manager.settings.values.update(prefix="operator", num_frames=27, interval_ms=800)
+    operator_settings = manager.settings
+    manager.store.get_save_path = lambda: str(path)
+    root = tmp_path / "output"
+    settings = dict(n_frames=2, interval_s=0, exposure_ms=10, name="run", save_dir=str(root))
+    result = {"outcome": "completed", "resolved_settings": {"root": str(root)}}
+    if channels:
+        settings.update(channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+        result["resolved_settings"].update(
+            num_frames=2, interval_ms=0, use_channels=True, acq_order_mode=0, channel_group="Channel",
+            channels=[dict(use_channel=True, config=preset, channel_group="Channel", exposure_ms=ms)
+                      for preset, ms in zip(settings["channels"], [15, 29])],
+        )
+        result["authorized_preset_effects"] = {
+            preset: [list(effect) for effect in effects] for preset, effects in core.presets.items()
+        }
+    guard = Guard(tmp_path)
+    guard._c.camera.max_exposure_ms = 30
+    exported = tools.export_session_script(None, guard, "mda.py",
+        completed_call("run_mda", {"settings": settings}, result))
+    assert "error" not in exported
+    script = tmp_path / "mda.py"
+    source = script.read_text(encoding="utf-8")
+    assert "from microclaw" not in source and "import microclaw" not in source
+    ports = []
+    def importing(name, *args, **kwargs):
+        if name == "pycromanager":
+            def studio(port):
+                ports.append(port)
+                return Studio(manager)
+            def instance(classpath, port):
+                ports.append(port)
+                instances.append(classpath)
+                return java_object(classpath, port=port)
+            return SimpleNamespace(Core=lambda: core, Acquisition=object, Studio=studio,
+                multi_d_acquisition_events=lambda **kw: [], JavaObject=instance,
+                JavaClass=lambda cls, port: static_class(port, cls))
+        return builtins.__import__(name, *args, **kwargs)
+    scope = {"__file__": str(script), "__builtins__": {**vars(builtins), "__import__": importing}}
+    code = compile(source, str(script), "exec")
+    if route in {"changed", "geometry", "unavailable"}:
+        if route == "changed":
+            core.presets["Cy5"] = [("Wheel", "Label", "Other")]
+            error = "differs from its recorded authorized effects"
+        elif route == "geometry":
+            core.presets["Cy5"] = [("Camera", "Binning", "2")]
+            error = "changes camera geometry or exposure"
+        else:
+            del core.presets["Cy5"]
+            error = "unavailable in Channel"
+        with pytest.raises(Exception, match=error):
+            exec(code, scope)
+        assert not ports and not manager.calls and not core.exposures
+        assert not root.exists()
+    elif route == "disk":
+        import shutil
+
+        # Enough for two time points at one image each, short of four images.
+        monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=2000))
+        with pytest.raises(Exception, match="Not enough free disk space"):
+            exec(code, scope)
+        assert manager.calls == ["builder"] and not core.exposures
+        assert not root.exists()
+    else:
+        exec(code, scope)
+        assert root.is_dir()
+        assert scope["_mda_state"]["outcome"] == "completed"
+        assert scope["_mda_state"]["frames_accounted"] == count
+        assert manager.dispatched_settings.use_channels() is channels
+        assert scope["_mda_state"]["mda_dialog_settings"] == "restored"
+        assert scope["_mda_state"]["settings_that_ran"]["num_frames"] == 2
+        assert manager.calls == ["builder", "settings", "start", "poll",
+                                 "run_settings", "poll", "restore_settings"]
+        assert manager.get_acquisition_settings() is operator_settings
+        assert manager.restore_running == [False]
+        if channels:
+            specs = manager.dispatched_settings.channels()
+            assert [(specs.get(i).config(), specs.get(i).exposure()) for i in range(specs.size())] == [
+                ("DAPI", 15), ("Cy5", 29),
+            ]
+            assert scope["_mda_plan"]["images"] == count
+            assert scope["_mda_plan"]["dose_ms"] == 88
+            assert scope["_mda_state"]["images_planned"] == count
+            assert not core.exposures
+        else:
+            assert core.exposures == [10]
+            assert "images_planned" not in scope["_mda_state"]
+            assert instances == []
+            assert builder_calls == [
+                ("use_frames", True), ("use_slices", False), ("use_channels", False),
+                ("use_position_list", False), ("use_autofocus", False),
+                ("use_custom_intervals", False), ("is_test_acquisition", False),
+                ("save", True), ("save_mode", "ND_TIFF"), ("root", str(root)),
+                ("prefix", "run"), ("interval_ms", 0), ("num_frames", 2),
+            ]
+            assert dispatches == [(scope["_mda_built"], False, [10])]
+        assert ports == [5839] * (4 if channels else 1)
