@@ -333,12 +333,19 @@ is scored on them, so the R157 control is not needed and is dropped.
 | Block | Branch | Start commit | PR | Status |
 |---|---|---|---|---|
 | 93-P | `design93/93p-probes` | `5590eb7` | #75 | **closed 2026-12-12**: 4 demo rounds; rounds 1–3 failed on 5 probe defects (channel scorer, multipage read at freeze, single-plane path, a `Datastore.close` fix that deadlocked MM, abort without terminator), round 4 passed; R184 opened |
-| 93a | `design93/93a-channels` | `8402925` | #76 | in progress: review passed at `7a8c089` after 1 revision; demo gate `75e98da` |
+| 93a | `design93/93a-channels` | `8402925` | #76 | **closed 2026-12-13**: 1 review revision (4 findings); demo gate passed on round 1, 21/21 limbs, no product or gate defects; R71 closed, R185 opened |
 
-93a and 93b are independent after 93-P, and their gates can share one demo
-session. **R71** is scored there on whether the opened dataset gives named
-channel selection or a composite display. A flat ImageJ stack opening does not
-settle it (`design/42-open-what-we-wrote.md:423`).
+93b is independent of 93a.
+
+**93a's demo gate, measured 2026-12-13 (n=1 per arm):**
+- Every saved image carried its own preset's filter labels and exposure.
+- The default order was z outer, channel inner. `channels_first` gave one stack per channel.
+- The ledger charged 240, 240, 78, 0 (refused) and 120 ms, the sum of per-image exposures.
+- A two-channel timelapse at 1 s held 1.008–1.080 s per channel.
+- `final_channel` agreed with Core in all four arms.
+- The exported script replayed all 7 datasets image for image. A copy with one recorded preset effect added refused before writing anything.
+- D5's "may batch" disclosure has no rig evidence: DemoCamera does not sequence, and the gate did not read the event sink.
+- **R71** is closed. Opened in ImageJ, the session's TIFF stack showed 6 flat planes, with no named channels or composite, as `agent.py`'s caveat says. The model also told the user so unprompted.
 
 ## Not now
 

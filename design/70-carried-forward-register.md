@@ -133,6 +133,7 @@ Rows added since the triage:
 | `R182` | `design/92` block 92f's round 2 demo gate, scored from artifacts 2026-12-04 |
 | `R183` | PR #72's CI run and PR #73's temporary cap, 2026-12-04 |
 | `R184` | `design/93` block 93-P's demo probes, scored from artifacts 2026-12-12 |
+| `R185` | `design/93` block 93a's review, 2026-12-13 |
 
 
 ## The work queue
@@ -238,6 +239,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | ~~`R88`~~ | ~~[The probe_hint payload reached a live model and did not route it](#r88)~~ | — | — | **CLOSED 2026-09-05 by the Nikon's own sessions** |
 | `R89` | [The PFS offset fine-tune is a hand-driven loop with no tool](#r89) | MEDIUM | MEDIUM |  |
 | `R90` | [arrival_unverifiable is saturated for every image-autofocus sweep](#r90) | LOW | SMALL |  |
+| `R185` | [A real-interrupt test hung once in a full-suite run and was never reproduced](#r185) | LOW | SMALL |  |
 | ~~`R91`~~ | ~~[A property sweep discards the Z positions of every value it did not match](#r91)~~ | — | — | **CLOSED 2026-09-05 by `design/76` block 76a** |
 | `R92` | [A property sweep is one linear pass, so a blind band search costs range/step planes](#r92) | MEDIUM | MEDIUM |  |
 | `R93` | [Should a sweep refuse a post-engage value while the lock is disengaged?](#r93) | MEDIUM | SMALL |  |
@@ -277,7 +279,7 @@ Sorted by ease, then by importance. `→` names an existing block; do the block,
 | `R72` \* | [The model has never been observed saying what live view costs before starting one](#r72) | MEDIUM | SMALL |  |
 | `R03` | [design/65 carried row 1 - a hook choosing genuinely different targets per frame has never run on a rig](#r03) | LOW | SMALL |  |
 | `R47` | [saturated_fraction reporting precision is ungated](#r47) | LOW | SMALL |  |
-| `R71` | [open_artifact's multi-channel caveat has never been checked on any rig](#r71) | LOW | SMALL |  |
+| ~~`R71`~~ | ~~[open_artifact's multi-channel caveat has never been checked on any rig](#r71)~~ | — | — | **CLOSED 2026-12-13 by `design/93` 93a (PR #76)** |
 | `R75` | [Channel preset colliding with a typed actuator - rig coverage](#r75) | LOW | SMALL |  |
 | `R143` | [A spaced timelapse keeps time worse on an idle machine than beside a busy worker](#r143) | LOW | SMALL |  |
 | `R154` | [The metrics reader's cost above ~1,300 lines/s is unmeasured on Windows](#r154) | LOW | SMALL |  |
@@ -1961,7 +1963,7 @@ correction is its own block and does not wait for the runner.
 
 **Validate that `open_artifact` accurately warns users that multi-channel NDTiff stacks open as unnamed planes rather than reconstructed channel axes.**
 
-- **Status** — OPEN - Block 43a marked this criterion N/A and “still unexercised anywhere” at design/35-usability-and-pfs-checklist.md:6874; the claim remains in microclaw/agent.py:117.
+- **Status** — **CLOSED 2026-12-13 by 93a (PR #76).** Demo machine, n=1. `open_artifact` opened a 2-channel × 3-plane session's `*_NDTiffStack.tif` via `ij.IJ.open`, giving one window of 6 flat planes. The operator answered NO to named channels or a composite. That is what the caveat (now `microclaw/agent.py:331`) says. The model's reply also told the user the planes were flat and offered the Micro-Manager viewer instead.
 - **Importance** — LOW - This is validation of an explicitly disclosed display limitation and does not alter acquired data or hardware state.
 - **Where** — DEMO - The demo configuration can produce a synthetic multi-channel dataset and exercise the same NDTiff-to-ImageJ file path without real optics.
 - **Block** — NONE - Block 43a shipped the wording but explicitly carried this unexercised criterion forward rather than assigning it.
@@ -3746,3 +3748,14 @@ the model" as the actual blast radius.
 - **Effort** — SMALL. design/93 block 93b may take it.
 - **Provenance** — `design/93` 93-P, PR #75, 2026-12-12.
 
+### R185 — A real-interrupt test hung once in a full-suite run and was never reproduced
+
+- **What happened** — during block 93a's review, the first full-suite run at `7a8c089` (macOS, Python 3.12) stopped advancing at about 8%, inside `tests/test_bounded_acquisition_wait.py::test_real_interrupt_hands_blocked_teardown_and_reservation_to_waiter`.
+  - The test passed in four reruns: 5/5 alone, 3/3 with its whole file, once with every file up to it (538 passed), and in a second full run (6144 passed).
+  - CI on PR #76 passed on Ubuntu and Windows.
+- **Why it matters** — the test drives a real `SIGINT` into a blocked teardown. A hang there could be a test race or a waiter that can stall. Cause not identified, n=1.
+- **What a fix would look like** — if it recurs, take a `faulthandler` dump (`pytest -o faulthandler_timeout=120`) before killing the run, and read which thread holds what.
+- **Where** — LOCAL.
+- **Importance** — LOW
+- **Effort** — SMALL
+- **Provenance** — `design/93` 93a review, PR #76, 2026-12-13.
