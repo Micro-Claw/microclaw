@@ -204,7 +204,7 @@ CARD_HTML = """<!doctype html>
           const frames = progress.frames_accounted;
           const planned = progress.frames_planned;
           const count = frames === undefined ? "" :
-            "Frames accounted for: " + frames + (planned === undefined ? "" : " of " + planned);
+            (progress.count_unit === "images" ? "Images" : "Frames") + " accounted for: " + frames + (planned === undefined ? "" : " of " + planned);
           el("summary").textContent = [
             job.tool + " is running.", progress.message || progress.phase, count
           ].filter(Boolean).join("\\n");

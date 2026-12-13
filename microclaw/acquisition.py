@@ -76,6 +76,7 @@ class Reservation:
         self.plan = plan
         self.completed_frames = 0
         self.overrun_frames = 0
+        self.committed_illuminated_ms = 0.0
         self._closed = False
         self._unspent_ms = plan.illuminated_ms
         self._unknown_channel_exposure = (
@@ -102,11 +103,22 @@ class Reservation:
             exposure = (exposures.get(channel, self._unknown_channel_exposure)
                         if exposures else self.plan.exposure_ms_per_frame)
             self.ledger.illuminated_ms += exposure
+            self.committed_illuminated_ms += exposure
             if exposures:
                 released = min(self._unspent_ms, exposure)
                 self._unspent_ms -= released
                 self.ledger._reserved_illuminated_ms -= released
             return True
+
+    def reconcile_complete_channel_dose(self) -> None:
+        """Replace conservative count-only charges after full channel coverage is proved."""
+        with self.ledger._lock:
+            if (self._closed or not self.plan.exposure_by_channel
+                    or self.completed_frames != self.plan.frames or self.overrun_frames):
+                raise ValueError("Dose reconciliation requires a complete channel reservation")
+            planned = self.plan.illuminated_ms
+            self.ledger.illuminated_ms -= self.committed_illuminated_ms - planned
+            self.committed_illuminated_ms = planned
 
     @property
     def has_overrun(self) -> bool:

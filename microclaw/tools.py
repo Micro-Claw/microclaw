@@ -3020,11 +3020,12 @@ def _unterminated_result(exc: AcquisitionUnterminated) -> dict[str, Any]:
                  + f"pycro-manager teardown did not complete within {exc.bound_s:g} s. "
                  "Microclaw stopped waiting.")
     planned = exc.frames_planned if exc.frames_planned is not None else "unknown"
+    count_unit = getattr(exc, "mda_state", {}).get("count_unit", "frames")
     result = {
         "error": error,
         "phase": exc.phase,
         "diagnostic_persisted": exc.diagnostic_persisted,
-        "data": (f"{exc.frames_accounted} of {planned} planned frames accounted. "
+        "data": (f"{exc.frames_accounted} of {planned} planned {count_unit} accounted. "
                  f"Dataset {exc.dataset_path} may be unterminated."),
         "acquisition": "unterminated", "engine_exception": engine,
         "dataset_path": exc.dataset_path, "frames_planned": exc.frames_planned,
@@ -3039,6 +3040,9 @@ def _unterminated_result(exc: AcquisitionUnterminated) -> dict[str, Any]:
         "hardware": hardware, "next": next_steps,
     }
     result.update(getattr(exc, "mda_state", {}))
+    if count_unit == "images":
+        result.setdefault("images_accounted", result.pop("frames_accounted"))
+        result.setdefault("images_planned", result.pop("frames_planned"))
     completed = [
         record for record in (
             _completed_position_record(item)
@@ -3149,13 +3153,14 @@ def _format_duration(seconds: float) -> str:
 
 
 def _authorize_acquisition(
-    ctrl, guard: SafetyGuard, plan: AcquisitionPlan, *, confirm: bool = True
+    ctrl, guard: SafetyGuard, plan: AcquisitionPlan, *, confirm: bool = True,
+    count_unit: str = "frames", disclose_rollover: bool = True,
 ) -> Reservation:
     reservation = _acquisition_ledger(ctrl).reserve(guard, plan)
     c = guard.acquisition_confirmation_thresholds
     reasons = [
         reason for reason, value, threshold in (
-            (f"{plan.frames} frames", plan.frames, c.confirm_above_frames),
+            (f"{plan.frames} {count_unit}", plan.frames, c.confirm_above_frames),
             (_format_duration(plan.estimated_duration_s), plan.estimated_duration_s,
              c.confirm_above_duration_s),
             (f"{plan.illuminated_ms:g} ms illuminated time", plan.illuminated_ms,
@@ -3180,9 +3185,9 @@ def _authorize_acquisition(
             "relied on to stop it promptly; thousands of further exposures may occur."
         )
     raw_bytes_per_frame = plan.estimated_bytes // plan.frames if plan.frames else 0
-    raw_frame_bound = _ndtiff_frame_bound(raw_bytes_per_frame)
+    raw_frame_bound = _ndtiff_frame_bound(raw_bytes_per_frame) if disclose_rollover else None
     images_per_dataset = plan.images_per_dataset or plan.frames
-    if multi and raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
+    if (multi or count_unit == "images") and raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
         groups_per_file = raw_frame_bound // (plan.images_per_timepoint or plan.channels_per_event_group)
         clauses.append(
             f"Each dataset contains {images_per_dataset:,} images and may cross "
@@ -3191,7 +3196,7 @@ def _authorize_acquisition(
         if groups_per_file:
             clauses.append(f"To keep a file whole, split into runs of at most {groups_per_file:,} "
                            "whole time points or planes.")
-    elif not multi and raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
+    elif raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
         segment_frames = max(1, raw_frame_bound)
         segments = math.ceil(images_per_dataset / segment_frames)
         # "as early as", not "before": the bound allows generously for metadata,
@@ -3231,7 +3236,7 @@ def _authorize_acquisition(
     if clauses:
         _emit_acquisition_diagnostic({
             "type": "acquisition_disclosure",
-            "frames": plan.frames,
+            count_unit: plan.frames,
             "gated": bool(confirm and reasons),
             "clauses": clauses,
         })
@@ -3931,8 +3936,9 @@ def _check_acquisition_channels(ctrl, guard, channels):
     return authorized
 
 
-def _final_channel_report(ctrl, events):
-    planned = events[-1].get("axes", {}).get("channel") if events else None
+def _final_channel_report(ctrl, events=(), *, planned=None):
+    if events:
+        planned = events[-1].get("axes", {}).get("channel")
     if planned is None:
         return {}
     result = {"last_planned_channel": planned}
@@ -12336,6 +12342,21 @@ _MDA_SCALARS = (
 )
 
 
+def _mda_spec_identity(spec):
+    def read(*names):
+        for name in names:
+            try:
+                member = getattr(spec, name)
+                value = member() if callable(member) else member
+            except AttributeError:
+                continue
+            if value is not None:
+                return value
+        raise AttributeError(f"No readable ChannelSpec accessor for {names[0]}")
+
+    return {"config": read("config"), "channel_group": read("channel_group", "channelGroup")}
+
+
 def _read_mda_settings(settings: Any) -> dict:
     out = {}
     for name in _MDA_SCALARS:
@@ -12373,6 +12394,7 @@ def _read_mda_settings(settings: Any) -> dict:
             raw = settings.channels()
             out["channels"] = [
                 {
+                    **_mda_spec_identity(raw.get(i)),  # MDA channels
                     "use_channel": bool(raw.get(i).useChannel),
                     "exposure_ms": float(raw.get(i).exposure()),
                 }
@@ -12396,7 +12418,18 @@ def get_mda_settings(ctrl: MicroscopeController, guard: SafetyGuard) -> dict:
             "warning": "Inspection only; run_mda takes settings built by MicroClaw."}
 
 
-def _build_mda_settings(manager, modes, settings):
+def _build_mda_channels(builder, java_object, channels, exposures):
+    specs = java_object("java.util.ArrayList")
+    for preset, exposure in zip(channels, exposures):
+        spec = (java_object("org.micromanager.acquisition.ChannelSpec$Builder")
+                .channel_group("Channel").config(preset).exposure(float(exposure))
+                .use_channel(True).build())
+        if specs.add(spec) is not True:
+            raise ValueError(f"MMStudio could not add ChannelSpec for {preset!r}")
+    return builder.channels(specs).use_channels(True).channel_group("Channel").acq_order_mode(0)
+
+
+def _build_mda_settings(manager, modes, settings, *, java_object=None, exposures=None):  # MDA legacy: def _build_mda_settings(manager, modes, settings):
     builder = manager.sequence_settings_builder()
     for name, value in {
         "use_frames": True, "use_slices": False, "use_channels": False,
@@ -12408,6 +12441,8 @@ def _build_mda_settings(manager, modes, settings):
         "num_frames": settings["n_frames"],
     }.items():
         builder = getattr(builder, name)(value)
+    if java_object is not None:  # MDA channels
+        builder = _build_mda_channels(builder, java_object, settings["channels"], exposures)  # MDA channels
     return builder.build()
 
 
@@ -12463,6 +12498,111 @@ def _mda_writer_complete(path, count, save_mode, image_bytes=None):
         return False
     except Exception:
         return False
+
+
+def _mda_channel_coordinates(path, mode):
+    """Read Studio's durable coordinates. The flat Channel tag can name a camera."""
+    root = Path(path)
+    if mode == "ND_TIFF":
+        from ndstorage.ndtiff_index import NDTiffIndexEntry
+
+        data = (root / "NDTiff.index").read_bytes()
+        offset = 0
+        while offset < len(data) and data[offset:offset + 4] != bytes(4):
+            offset, axes, _ = NDTiffIndexEntry.unpack_single_index_entry(data, offset)
+            yield axes
+        return
+
+    def tiff_axes(md):
+        if "completeCoords" in md:
+            return md["completeCoords"]
+        return {axis: md[key] for axis, key in (
+            ("time", "FrameIndex"), ("channel", "ChannelIndex"),
+            ("z", "SliceIndex"), ("position", "PositionIndex")) if key in md}
+
+    if mode == "MULTIPAGE_TIFF":
+        for file in root.glob("*.ome.tif"):
+            with tifffile.TiffFile(file) as stack:
+                for page in stack.pages:
+                    tag = page.tags[51123].value
+                    if not isinstance(tag, dict):
+                        tag = json.loads(tag.rstrip(b"\0" if isinstance(tag, bytes) else "\0"))
+                    yield tiff_axes(tag)
+    else:
+        seen = set()
+        for file in root.rglob("metadata.txt"):
+            doc = json.loads(file.read_text(encoding="utf-8-sig"))
+            for key, coordinates in doc.items():
+                if key.startswith("Coords-"):
+                    name = key[len("Coords-"):]
+                    if "Metadata-" + name not in doc or root / name in seen:
+                        raise ValueError(f"Missing or duplicate single-plane metadata for {name}")
+                    seen.add(root / name)
+                    yield tiff_axes(coordinates)
+        if seen != set(root.rglob("*.tif")):
+            raise ValueError("Single-plane TIFF files and metadata disagree")
+
+
+def _mda_channel_completion(state, settings, count, frames_planned):
+    """Wait for readable coordinate metadata within the writer's existing bound."""
+    n_channels = len(settings["channels"])
+    points = set()
+    rows = 0
+    valid = True
+    try:
+        for axes in _mda_channel_coordinates(state["dataset_path"], settings["save_mode"]):
+            rows += 1
+            timepoint, channel = axes.get("time", 0), axes.get("channel")
+            if (set(axes) <= {"time", "channel", "z", "position"}
+                    and all(type(index) is int for index in axes.values())
+                    and 0 <= timepoint < settings["num_frames"]
+                    and channel in range(n_channels)
+                    and axes.get("z", 0) == axes.get("position", 0) == 0):
+                points.add((timepoint, channel))
+            else:
+                valid = False
+    except Exception as exc:
+        state["coverage_error"] = f"{type(exc).__name__}: {exc}"
+        return False
+
+    state["time_channel_coverage"] = sorted(points)
+    if valid and len(points) == rows == count == state["frames_accounted"] <= frames_planned:
+        state.pop("coverage_error", None)
+        state["coverage_outcome"] = "completed" if count == frames_planned else "partial"
+    else:
+        state["coverage_error"] = "Saved coordinates do not match the planned time/channel axes or the observed image count."
+        state["coverage_outcome"] = "failed"
+        state["error"] = state["coverage_error"]
+    return True
+
+
+def _mda_channel_metrics(current, channels, check_exposure):
+    """Use only the builder's read-back after matching it to authorized presets."""
+    specs = current.get("channels")
+    if (current.get("use_channels") is not True or current.get("channel_group") != "Channel"
+            or current.get("acq_order_mode") != 0
+            or not isinstance(specs, list)
+            or [spec["config"] for spec in specs] != channels
+            or any(spec["channel_group"] != "Channel" or not spec["use_channel"] for spec in specs)):
+        raise SafetyViolation("MMStudio MDA channel settings are unreadable or differ from the authorized preset order.")
+    names = [spec["config"] for spec in specs]
+    exposures = [spec["exposure_ms"] for spec in specs]
+    _, exposures, _ = _channel_shape(names, exposures, False)
+    for exposure in exposures:
+        check_exposure(exposure)
+    timepoints = current.get("num_frames")
+    interval_ms = current.get("interval_ms")
+    if (type(timepoints) is not int or timepoints <= 0
+            or not isinstance(interval_ms, (int, float))
+            or not math.isfinite(interval_ms) or interval_ms < 0):
+        raise SafetyViolation("MMStudio MDA time settings are unreadable.")
+    per_timepoint = math.fsum(exposures)
+    # All images in one time point share a deadline. The D4 recurrence
+    # reduces to this maximum for equally-spaced points of equal total dose.
+    duration_ms = max(timepoints * per_timepoint, (timepoints - 1) * interval_ms + per_timepoint)
+    return dict(exposures=dict(zip(names, exposures)), images=timepoints * len(specs),
+                dose_ms=timepoints * per_timepoint, duration_s=duration_ms / 1000.0,
+                startup_s=exposures[0] / 1000.0, interval_s=interval_ms / 1000.0)
 
 
 def _mda_save_preflight(path, total_bytes):
@@ -12528,10 +12668,15 @@ def _mda_report(state, now):
             min_s=dispatch, max_s=dispatch, mean_s=dispatch)
     duration = end - state["started"]
     accounted = sum(p["total_s"] for p in phases.values())
-    return {key: state[key] for key in (
+    channel_report = {  # MDA channels
+        key: state[key]  # MDA channels
+        for key in ("count_unit", "images_planned", "time_channel_coverage", "coverage_error")  # MDA channels
+        if key in state  # MDA channels
+    }  # MDA channels
+    return {("images_accounted" if channel_report and key == "frames_accounted" else key): state[key] for key in (  # MDA legacy:     return {key: state[key] for key in (
         "outcome", "writer_completion", "dataset_path", "frames_accounted",
         "settings_that_ran", "settings_source", "phase", "progress_meaning", "supervision", "diagnostics",
-    )} | {"duration_breakdown": {
+    )} | channel_report | {"duration_breakdown": {  # MDA legacy:     )} | {"duration_breakdown": {
         "duration_s": duration, "phases": phases, "accounted_s": accounted,
         "unaccounted_s": duration - accounted,
         "clock": state.get("clock", "monotonic"),
@@ -12545,6 +12690,7 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
                    quiet_window, clock, wait, poll_s, cancel=None,
                    account=lambda: None, close=lambda: None,
                    notify=lambda event: None, expired=None, pause=None,
+                   reconcile=None,  # MDA channels
                    clock_name="monotonic", frames_planned=None, image_bytes=None, observe_analysis=False):
     """One bridge owner; the watchdog never calls Java, including on expiry.
 
@@ -12562,6 +12708,9 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
                               "first_frame_deadline_s": startup_s,
                               "planned_interval_s": interval_s},
                  progress_meaning="coarse image-count increases, not per-frame timing")
+    channel_run = settings.get("use_channels") is True  # MDA channels
+    if channel_run:  # MDA channels
+        state.update(count_unit="images", images_planned=frames_planned, progress_meaning="coarse image-count increases; cadence per channel is unavailable")  # MDA channels
     lock = threading.Lock()
     request_abort = threading.Event()
     done = threading.Event()
@@ -12654,7 +12803,8 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
                     if "engine_finished" not in state:
                         state["engine_finished"] = clock()
                         state["engine_outcome"] = "cancelled" if aborted else "completed"
-                        lifecycle(state["engine_outcome"])
+                        if not channel_run:  # MDA channels
+                            lifecycle(state["engine_outcome"])  # MDA legacy:                         lifecycle(state["engine_outcome"])
                     state["phase"] = "writer_finalizing"
                     try:
                         state["frozen"] = bool(store.is_frozen())
@@ -12671,9 +12821,15 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
                             "MULTIPAGE_TIFF": "verified_multipage_tiff_closed",
                             "SINGLEPLANE_TIFF_SERIES": "verified_singleplane_files",
                         }[mode]}
+                        if complete and channel_run:  # MDA channels
+                            complete = _mda_channel_completion(state, settings, count, frames_planned)  # MDA channels
                         if complete:
                             state["writer_finished_at"] = clock()
                             state["writer_completion"] = writer
+                            if channel_run:  # MDA channels
+                                if reconcile is not None and state["coverage_outcome"] == "completed":  # MDA channels
+                                    reconcile()  # MDA channels
+                                lifecycle(state["coverage_outcome"])  # MDA channels
                             notify({"type": "writer_finished", "dataset_path": state["dataset_path"],
                                     "writer_completion": writer})
                             notify({"type": "acquisition_teardown_completion",
@@ -12744,6 +12900,69 @@ def _supervise_mda(manager, start, settings, *, runtime_s, startup_s, interval_s
     return state
 
 
+def _mda_export_source(functions, *, channels):
+    source = "\n".join(inspect.getsource(fn) for fn in functions)
+    if channels:
+        return source
+    # The channel-free script is byte-for-byte compatible with existing exports.
+    # These four shared functions annotate their channel-only source lines.
+    return "".join(
+        line.partition("# MDA legacy: ")[2] if "# MDA legacy: " in line else line
+        for line in source.splitlines(keepends=True)
+        if not line.rstrip().endswith("# MDA channels")
+    )
+
+
+def _emit_mda_channels(params, settings, limits, functions, constants):
+    current = params.result["resolved_settings"]
+    channels = settings["channels"]
+    if params.result.get("authorized_preset_effects") is None:
+        raise CannotEmit("Recorded MDA channel preset effects are unavailable")
+    try:
+        metrics = _mda_channel_metrics(current, channels, lambda exposure: None)
+    except (SafetyViolation, ValueError, KeyError) as exc:
+        raise CannotEmit(f"Recorded MDA channel settings are unplannable: {exc}") from exc
+    # Pin the settings read back for consent, including a Core exposure
+    # resolved at recording time when the caller supplied no exposure.
+    settings.update(n_frames=current["num_frames"], interval_s=metrics["interval_s"],
+                    exposure_ms=list(metrics["exposures"].values()))
+    return (
+        "import threading\nimport time\nimport math\nimport os\nimport shutil\nimport json\nfrom typing import Any\n"
+        "from pycromanager import Studio, JavaObject\nfrom ndstorage import Dataset\nfrom pathlib import Path\nimport tifffile\n"
+        + constants + "\n"
+        + _mda_export_source((*functions, _channel_shape, _mda_spec_identity, _build_mda_channels,
+                              _mda_channel_metrics, _mda_channel_coordinates, _mda_channel_completion),
+                             channels=True)
+        + "\n" + _export_guard_source(limits) + "\n"
+        + f"_mda_input = {settings!r}\n"
+        + "_mda_channels, _mda_exposures, _ = _channel_shape(_mda_input['channels'], _mda_input['exposure_ms'], False)\n"
+        + "for _exposure in _mda_exposures: guard.check_exposure(_exposure)\n"
+        + _emitted_preset_preflight(params, channels)
+        + "_mda_port = core._creation_port\n_mda_manager = Studio(port=_mda_port).acquisitions()\n"
+        + "_mda_modes = _new_static_java_class(_mda_port, 'org.micromanager.data.Datastore$SaveMode')\n"
+        + "_mda_built = _build_mda_settings(_mda_manager, _mda_modes, _mda_input,\n"
+        + "    java_object=lambda cls: JavaObject(cls, port=_mda_port), exposures=_mda_exposures)\n"
+        + "_mda_values = _read_mda_settings(_mda_built)\n"
+        + "_mda_plan = _mda_channel_metrics(_mda_values, _mda_channels, guard.check_exposure)\n"
+        + "_mda_duration = _mda_plan['duration_s']\n"
+        + f"_mda_runtime = max(_mda_duration * 1.5, _mda_duration + {DEFAULT.runtime_slack_s!r})\n"
+        + "print('MDA envelope:', _mda_values, _mda_plan['images'], 'images, runtime ceiling:', _mda_runtime)\n"
+        + "print('htSMLM activation, if used, is the operator panel and is not reproduced.')\n"
+        + "_mda_geometry = (int(core.get_image_width()), int(core.get_image_height()), int(core.get_bytes_per_pixel()))\n"
+        + "if min(_mda_geometry) <= 0: raise ValueError('MDA camera geometry is unavailable')\n"
+        + "_mda_image_bytes = math.prod(_mda_geometry)\n"
+        + "_mda_save_preflight(_mda_input['save_dir'], _mda_image_bytes * _mda_plan['images'])\n"
+        + "def _mda_start():\n    _mda_prepare_save_dir(_mda_input['save_dir'])\n"
+        + "    return _mda_manager.run_acquisition_with_settings(_mda_built, False)\n"
+        + "_mda_state = _supervise_mda(_mda_manager, _mda_start, _mda_values, runtime_s=_mda_runtime, "
+        + "startup_s=_mda_plan['startup_s'], interval_s=_mda_plan['interval_s'], "
+        + f"quiet_window=lambda gap: max({DEFAULT.quiet_floor_s!r}, 5 * gap), "
+        + "clock=timing_clock, clock_name=timing_clock_name(), wait=lambda done, seconds: done.wait(seconds), "
+        + "poll_s=1.0, image_bytes=_mda_image_bytes, frames_planned=_mda_plan['images'])\n"
+        + "print(_mda_report(_mda_state, timing_clock()))\n"
+    )
+
+
 def _emit_mda(params: RecordedParams) -> str:
     # Like _emit_timelapse, attachment arguments do not enter the standalone
     # acquisition; export_session_script discloses recorded jobs separately.
@@ -12758,21 +12977,27 @@ def _emit_mda(params: RecordedParams) -> str:
     settings = {"save_mode": "ND_TIFF", **params["settings"]}
     # The recorded resolved root preserves workspace confinement in the export.
     settings["save_dir"] = params.result["resolved_settings"]["root"]
+    from microclaw.controller import _new_static_java_class, _TIMING_CLOCK
+    functions = (
+        _new_static_java_class, timing_clock, timing_clock_name, _build_mda_settings, _read_mda_settings,
+        _mda_index_complete, _mda_writer_complete, _mda_save_preflight, _mda_prepare_save_dir,
+        _mda_poll_wait, _mda_report, _supervise_mda,
+    )
+    constants = f"_TIMING_CLOCK = {_TIMING_CLOCK!r}\n_MDA_SCALARS = {_MDA_SCALARS!r}\n" + "\n".join(
+        f"{name} = {globals()[name]!r}" for name in (
+            "_MDA_MULTIPAGE_PREALLOCATED_BYTES", "_MDA_DISPLAY_SETTINGS_HEADER", "_MDA_COMMENTS_HEADER"))
+    if settings.get("channels"):
+        return _emit_mda_channels(params, settings, limits, functions, constants)
     plan = AcquisitionPlan(frames=settings["n_frames"],
         exposure_ms_per_frame=settings["exposure_ms"], estimated_bytes=0,
         estimated_duration_s=max(settings["n_frames"] * settings["exposure_ms"] / 1000,
             (settings["n_frames"] - 1) * settings["interval_s"] + settings["exposure_ms"] / 1000))
     runtime = _runtime_ceiling_s(plan, DEFAULT)[0]
-    from microclaw.controller import _new_static_java_class, _TIMING_CLOCK
-    source = "\n".join(inspect.getsource(fn) for fn in (
-        _new_static_java_class, timing_clock, timing_clock_name, _build_mda_settings, _read_mda_settings,
-        _mda_index_complete, _mda_writer_complete, _mda_save_preflight, _mda_prepare_save_dir, _mda_poll_wait, _mda_report, _supervise_mda))
+    source = _mda_export_source(functions, channels=False)
     return (
         "import threading\nimport time\nimport math\nimport os\nimport shutil\nfrom typing import Any\n"
         "from pycromanager import Studio\nfrom ndstorage import Dataset\nfrom pathlib import Path\nimport tifffile\n"
-        + f"_TIMING_CLOCK = {_TIMING_CLOCK!r}\n_MDA_SCALARS = {_MDA_SCALARS!r}\n"
-        + "\n".join(f"{name} = {globals()[name]!r}" for name in (
-            "_MDA_MULTIPAGE_PREALLOCATED_BYTES", "_MDA_DISPLAY_SETTINGS_HEADER", "_MDA_COMMENTS_HEADER"))
+        + constants
         + "\n" + source + "\n"
         + _export_guard_source(limits) + "\n"
         + f"_mda_input = {settings!r}\n"
@@ -12807,44 +13032,76 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
     from microclaw.tools_schema import MDA_SETTINGS_SCHEMA
     validate_parameters(MDA_SETTINGS_SCHEMA, settings)
     if (type(settings["n_frames"]) is not int or settings["n_frames"] <= 0
-            or not math.isfinite(settings["interval_s"]) or settings["interval_s"] < 0
-            or not math.isfinite(settings["exposure_ms"]) or settings["exposure_ms"] <= 0):
-        raise ValueError("MDA requires positive integer n_frames, finite nonnegative interval_s and finite positive exposure_ms")
+            or not math.isfinite(settings["interval_s"]) or settings["interval_s"] < 0):
+        raise ValueError("MDA requires positive integer n_frames and finite nonnegative interval_s")
+    if "exposure_ms" not in settings and "channels" not in settings:
+        raise ValueError("MDA requires exposure_ms when channels is omitted")
+    if "exposure_ms" in settings and settings["exposure_ms"] is None:
+        raise ValueError("MDA exposure_ms must be a finite positive number or list of exposures.")
+    channels, exposures, _ = _channel_shape(settings.get("channels"), settings.get("exposure_ms"), False)
     settings = {"save_mode": "ND_TIFF", **settings}
     settings["save_dir"] = str(guard.resolve_in_workspace(settings["save_dir"]))
-    exposure_ms = float(settings["exposure_ms"])
-    guard.check_exposure(exposure_ms)
+    effects = None
+    builder_options = {}
+    if channels:
+        effects = _check_acquisition_channels(ctrl, guard, channels)
+        if exposures is None:
+            exposures = _channel_shape(channels, float(ctrl.core.get_exposure()), False)[1]
+        from pycromanager import JavaObject
+        builder_options = dict(java_object=lambda cls: JavaObject(cls, args=[], port=ctrl._port),
+                               exposures=exposures)
+    for exposure in exposures:
+        guard.check_exposure(float(exposure))
+    exposure_ms = float(exposures[0])
     from microclaw.controller import _new_static_java_class
     modes = _new_static_java_class(ctrl._port, "org.micromanager.data.Datastore$SaveMode")
-    built = _build_mda_settings(manager, modes, settings)
+    built = _build_mda_settings(manager, modes, settings, **builder_options)
     current = _read_mda_settings(built)
+    metrics = None
     try:
-        time_points = settings["n_frames"]
-        frames = time_points
         width = int(ctrl.core.get_image_width())
         height = int(ctrl.core.get_image_height())
         bpp = int(ctrl.core.get_bytes_per_pixel())
         if min(width, height, bpp) <= 0:
             raise ValueError("camera geometry is unavailable")
-        interval_s = float(current.get("interval_ms") or 0) / 1000.0
-        plan = AcquisitionPlan(
-            frames=frames,
-            exposure_ms_per_frame=exposure_ms,
-            estimated_duration_s=max(
-                frames * exposure_ms / 1000.0,
-                max(0, time_points - 1) * interval_s + exposure_ms / 1000.0,
-            ),
-            estimated_bytes=frames * width * height * bpp,
-        )
+        image_bytes = width * height * bpp
+        if channels:
+            metrics = _mda_channel_metrics(current, channels, guard.check_exposure)
+            interval_s, startup_s = metrics["interval_s"], metrics["startup_s"]
+            plan = AcquisitionPlan(
+                frames=metrics["images"], estimated_bytes=metrics["images"] * image_bytes,
+                exposure_ms_per_frame=max(metrics["exposures"].values()),
+                exposure_by_channel=metrics["exposures"], planned_illuminated_ms=metrics["dose_ms"],
+                estimated_duration_s=metrics["duration_s"], images_per_timepoint=len(channels),
+            )
+        else:
+            frames = settings["n_frames"]
+            interval_s = float(current.get("interval_ms") or 0) / 1000.0
+            startup_s = exposure_ms / 1000.0
+            plan = AcquisitionPlan(
+                frames=frames, exposure_ms_per_frame=exposure_ms,
+                estimated_duration_s=max(
+                    frames * exposure_ms / 1000.0,
+                    max(0, frames - 1) * interval_s + exposure_ms / 1000.0,
+                ),
+                estimated_bytes=frames * image_bytes,
+            )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise SafetyViolation(f"MMStudio MDA is unplannable: {exc}") from exc
     _mda_save_preflight(settings["save_dir"], plan.estimated_bytes)
-    reservation = _authorize_acquisition(ctrl, guard, plan, confirm=False)
+    reservation = _authorize_acquisition(ctrl, guard, plan, confirm=False, **(
+        dict(count_unit="images", disclose_rollover=settings["save_mode"] == "ND_TIFF") if channels else {}
+    ))
+    if channels:
+        exposure_summary = ", ".join(f"{preset}: {ms:g} ms" for preset, ms in plan.exposure_by_channel.items())
+        counts = f"{plan.frames} images, {exposure_summary}, {plan.illuminated_ms:g} ms illuminated, "
+    else:
+        counts = f"{plan.frames} frames, {plan.exposure_ms_per_frame:g} ms/frame, "
+    duration_unit = "s estimated (exposure-only clock)" if channels else "s estimated"
     summary = (
         json.dumps(current, indent=2, sort_keys=True)
-        + "\n\nPlan: "
-        + f"{plan.frames} frames, {plan.exposure_ms_per_frame:g} ms/frame, "
-        + f"{plan.estimated_duration_s:g} s estimated, "
+        + "\n\nPlan: " + counts
+        + f"{plan.estimated_duration_s:g} {duration_unit}, "
         + f"{plan.estimated_bytes} bytes estimated."
     )
     try:
@@ -12857,7 +13114,8 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
         return {"error": "User declined to run the MicroClaw-built MDA."}
     def start():
         _mda_prepare_save_dir(settings["save_dir"])
-        ctrl.core.set_exposure(exposure_ms)
+        if not channels:
+            ctrl.core.set_exposure(exposure_ms)
         return manager.run_acquisition_with_settings(built, False)
 
     prepared = getattr(_ACQUISITION_EVENT_CONTEXT, "analysis_prepared", None)
@@ -12906,6 +13164,8 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
         if event["type"] == "acquisition_timeout":
             event = {**event, "active_bound": DEFAULT.bound_name,
                      "active_bound_term": term, "estimated_bytes": plan.estimated_bytes}
+        if channels and "frames_accounted" in event:
+            event = {**event, "count_unit": "images"}
         with _acquisition_diagnostic_context(context):
             return _emit_acquisition_diagnostic(event,
                 lifecycle=event["type"] != "acquisition_progress",
@@ -12930,14 +13190,15 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
     try:
         state = _supervise_mda(
             manager, start, current, runtime_s=runtime,
-            startup_s=plan.exposure_ms_per_frame / 1000.0, interval_s=interval_s,
+            startup_s=startup_s, interval_s=interval_s,
             quiet_window=lambda gap: _stall_quiet_s(gap, DEFAULT)[0],
             clock=_acquisition_monotonic, wait=_wait_acquisition_completion,
             poll_s=_ACQUISITION_POLL_S,
             cancel=getattr(_ACQUISITION_EVENT_CONTEXT, "cancel", None),
             account=reservation.commit_frame, close=reservation.close,
             notify=notify, expired=expired, clock_name=timing_clock_name(), frames_planned=plan.frames,
-            image_bytes=width * height * bpp, observe_analysis=prepared is not None,
+            image_bytes=image_bytes, observe_analysis=prepared is not None,
+            reconcile=reservation.reconcile_complete_channel_dose if channels else None,
         )
     finally:
         # Only the observer needs a terminal safety net. A worker BaseException
@@ -12946,12 +13207,33 @@ def run_mda(ctrl: MicroscopeController, guard: SafetyGuard,
             analysis_job.acquisition_finished("cancelled")
     if state.get("outcome") is None:
         raise RuntimeError("MDA supervision returned without an acquisition outcome")
+    channel_result = {}
+    budget_report = _reservation_report(reservation)
+    if channels:
+        if budget_report:
+            # The datastore count and the reservation count diverge on an overrun.
+            budget_report = dict(budget_overrun=True, overrun_images=reservation.overrun_frames,
+                                 images_reserved=plan.frames, images_charged=reservation.completed_frames)
+        complete = state.get("coverage_outcome") == "completed"
+        last_planned = next(reversed(plan.exposure_by_channel))
+        channel_result = {
+            "authorized_preset_effects": effects,
+            "planned_illuminated_ms": plan.illuminated_ms,
+            "charged_illuminated_ms": reservation.committed_illuminated_ms,
+            "dose_accounting": ("per-channel planned exposure for full coverage" if complete else
+                                "largest channel exposure per accounted image"),
+            **(_final_channel_report(ctrl, planned=last_planned)
+               if "engine_finished" in state else {"last_planned_channel": last_planned}),
+            **({"cancelled": True} if state["outcome"] == "partial"
+               and state.get("engine_outcome") == "cancelled" else {}),
+        }
     return {
         "status": "MMStudio MDA " + state["outcome"] + ".",
         "source": "MicroClaw settings",
         "resolved_settings": current,
         **_mda_report(state, _acquisition_monotonic()),
-        **_reservation_report(reservation),
+        **budget_report,
+        **channel_result,
     }
 
 

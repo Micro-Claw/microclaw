@@ -810,3 +810,322 @@ def test_supervisor_baseexception_preserves_missing_outcome_without_analysis(rig
     assert failure_reported.wait(5)
     assert len(failures) == 1 and isinstance(failures[0], WorkerExit)
     assert closed == [True]
+
+
+def write_channel_dataset(path, mode, coordinates):
+    """Disk shapes from design/93-probes.py, including the misleading Camera tag."""
+    import numpy as np
+    import tifffile
+
+    path.mkdir()
+    summary = {"ChNames": ["DAPI", "Cy5"]}
+    pixels = np.zeros((16, 16), dtype=np.uint16)
+    if mode == "ND_TIFF":
+        from ndstorage.ndtiff_dataset import NDTiffDataset
+
+        writer = NDTiffDataset(str(path), writable=True)
+        writer.initialize(summary)
+        try:
+            for axes in coordinates:
+                writer.put_image(axes, pixels, {"Channel": "Default"})
+            writer.finish()
+        finally:
+            writer.close()
+    elif mode == "MULTIPAGE_TIFF":
+        import struct
+
+        file = path / "test.ome.tif"
+        encoded_summary = json.dumps(summary).encode()
+        with tifffile.TiffWriter(file, byteorder="<", ome=False) as stack:
+            stack.filehandle.seek(40 + len(encoded_summary))
+            for axes in coordinates:
+                md = json.dumps({"completeCoords": axes, "Channel": "Default"})
+                stack.write(pixels, metadata=None, extratags=[(51123, "s", 0, md, False)])
+        with file.open("r+b") as stream:
+            stream.seek(8)
+            stream.write(struct.pack("<8I", 54773648, 0, 483765892, 0, 99384722, 0,
+                                     2355492, len(encoded_summary)))
+            stream.write(encoded_summary)
+    else:
+        (path / "Default").mkdir()
+        metadata = {"Summary": summary}
+        for index, axes in enumerate(coordinates):
+            name = f"Default/img_{index}.tif"
+            tifffile.imwrite(path / name, pixels)
+            metadata[f"Coords-{name}"] = {"completeCoords": axes}
+            metadata[f"Metadata-{name}"] = {"Channel": "Default"}
+        (path / "Default" / "metadata.txt").write_text(json.dumps(metadata), encoding="utf-8")
+
+
+@pytest.fixture
+def channel_rig(rig, monkeypatch):
+    import pycromanager
+    from tests.mda_fakes import PresetCore, java_object
+
+    ctrl, manager, guard, settings = rig
+    ctrl.core = PresetCore()
+    monkeypatch.setattr(pycromanager, "JavaObject", java_object)
+    return ctrl, manager, guard, settings
+
+
+@pytest.mark.parametrize("mode", ["ND_TIFF", "MULTIPAGE_TIFF", "SINGLEPLANE_TIFF_SERIES"])
+@pytest.mark.parametrize("presets", [(), ("DAPI",), ("DAPI", "Cy5")])
+def test_mda_channel_plan_consent_and_full_ledger(channel_rig, monkeypatch, tmp_path, mode, presets):
+    from ndstorage import Dataset
+
+    ctrl, manager, guard, settings = channel_rig
+    settings.update(save_mode=mode, interval_s=0.1)
+    if presets:
+        settings.update(channels=list(presets), exposure_ms=[13, 27][:len(presets)])
+    # Simulate different read-back without changing the construction call.
+    from tests.mda_fakes import ChannelSpecBuilder
+    build = ChannelSpecBuilder.build
+    input_exposures = []
+    def build_with_readback(self):
+        input_exposures.append(self.ms)
+        spec = build(self)
+        spec._exposure += 2
+        return spec
+    monkeypatch.setattr(ChannelSpecBuilder, "build", build_with_readback)
+    entered = []
+    monkeypatch.setattr(tools, "CONFIRM_FN", lambda prompt, **kw: entered.append(prompt) or True)
+    preflight = []
+    monkeypatch.setattr(tools, "_mda_save_preflight", lambda path, size: preflight.append(size))
+    coordinates = [{"time": t, **({"channel": c} if presets else {})}
+                   for t in range(2) for c in range(len(presets) or 1)]
+    count = len(coordinates)
+    path = tmp_path / "written"
+    write_channel_dataset(path, mode, coordinates)
+    def index_complete(path, count):
+        reader = Dataset(path)
+        try:
+            return len(reader.index) == count
+        finally:
+            reader.close()
+    monkeypatch.setattr(tools, "_mda_index_complete", index_complete)
+    monkeypatch.setattr(manager.store, "get_save_path", lambda: str(path))
+    manager.observations = [(True, 1, False, False), (False, count, True, True)]
+    events = []
+    observed_doses = []
+    ledger = tools._acquisition_ledger(ctrl)
+    def notify(event):
+        events.append(event)
+        if event["type"] == "acquisition_progress":
+            observed_doses.append(ledger.illuminated_ms)
+    result = json.loads(tools.execute_tool("run_mda", {"settings": settings}, ctrl, guard,
+                                          acquisition_event_sink=notify))
+    assert result["outcome"] == "completed", result
+    assert result["datastore"]["image_count"] == count
+    assert preflight == [count * 512]
+    assert len(entered) == 1
+    progress = [event for event in events if event["type"] == "acquisition_progress"]
+    assert [event["frames_accounted"] for event in progress] == [1, count]
+    assert all(event["frames_planned"] == count for event in progress)
+    assert (ledger.frames, ledger.bytes) == (count, count * 512)
+    assert ledger._reserved_illuminated_ms == 0
+    assert not ledger.in_flight
+    if presets:
+        assert input_exposures == settings["exposure_ms"]
+        assert manager.settings.acq_order_mode() == 0
+        assert manager.settings.channel_group() == "Channel"
+        exposures = [15, 29][:len(presets)]
+        assert observed_doses == [max(exposures), count * max(exposures)]
+        assert ledger.illuminated_ms == result["charged_illuminated_ms"] == 2 * sum(exposures)
+        assert f"{count} images" in entered[0]
+        for preset, exposure in zip(presets, exposures):
+            assert f"{preset}: {exposure} ms" in entered[0]
+        assert result["time_channel_coverage"] == [[axes["time"], axes["channel"]] for axes in coordinates]
+        assert result["images_accounted"] == result["images_planned"] == count
+        assert "frames_accounted" not in result
+        assert result["last_planned_channel"] == presets[-1]
+        assert result["final_channel"] == "DAPI"
+        assert ctrl.core.final_reads == 1
+        assert not ctrl.core.exposures
+        assert all(event["count_unit"] == "images" for event in progress)
+        estimate = 0.1 + sum(exposures) / 1000
+        assert result["supervision"]["runtime_ceiling_s"] == pytest.approx(
+            max(1.5 * estimate, estimate + tools.DEFAULT.runtime_slack_s))
+    else:
+        assert manager.settings.use_channels() is False
+        assert input_exposures == []
+        assert observed_doses == [10, 20]
+        assert ledger.illuminated_ms == 20
+        assert "2 frames, 10 ms/frame, 0.11 s estimated, 1024 bytes estimated." in entered[0]
+        assert ctrl.core.exposures == [10]
+        assert ctrl.core.final_reads == 0
+        assert "last_planned_channel" not in result
+        assert all("count_unit" not in event for event in progress)
+
+
+@pytest.mark.parametrize("channels,cancel,wrong_axes", [
+    (True, True, False), (True, False, False), (True, False, True),
+    (False, True, False), (False, False, False),
+])
+def test_mda_short_and_incomplete_coverage(channel_rig, monkeypatch, tmp_path, channels, cancel, wrong_axes):
+    ctrl, manager, guard, settings = channel_rig
+    if channels:
+        settings.update(channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+    coordinates = ([{"time": t, "channel": 1 if t == 2 else c} for t, c in
+                    [(0, 0), (0, 1), (1, 0), (2, 1)]] if wrong_axes else
+                   ([{"channel": 0}, {"channel": 1}, {"time": 1, "channel": 0}]
+                    if channels else [{"time": 0}]))
+    path = tmp_path / "written"
+    write_channel_dataset(path, "SINGLEPLANE_TIFF_SERIES", coordinates)
+    monkeypatch.setattr(manager.store, "get_save_path", lambda: str(path))
+    manager.observations = [(False, len(coordinates), True, True)]
+    token = threading.Event()
+    if cancel:
+        token.set()
+    events = []
+    result = json.loads(tools.execute_tool("run_mda",
+        {"settings": {**settings, "save_mode": "SINGLEPLANE_TIFF_SERIES"}}, ctrl, guard,
+        cancel=token, acquisition_event_sink=events.append))
+    assert manager.calls.count("abort") == int(cancel)
+    expected = ("failed" if wrong_axes else "partial") if channels else ("cancelled" if cancel else "completed")
+    assert result["outcome"] == expected
+    assert [event["outcome"] for event in events if event["type"] == "acquisition_finished"] == [expected]
+    assert result["writer_completion"]["state"] == "proved"
+    ledger = tools._acquisition_ledger(ctrl)
+    assert ledger.illuminated_ms == (len(coordinates) * 27 if channels else 10)
+    assert ledger._reserved_illuminated_ms == 0
+    if channels:
+        assert result["time_channel_coverage"] == [[axes.get("time", 0), axes["channel"]]
+                                                     for axes in coordinates if axes.get("time", 0) < 2]
+        assert "largest channel exposure" in result["dose_accounting"]
+        assert result.get("cancelled", False) is cancel
+        assert result["final_channel"] == "DAPI"
+        with pytest.raises(tools.CannotEmit, match="Only a completed MDA"):
+            tools._emit_mda(tools.RecordedParams({"settings": settings}, result=result))
+
+
+@pytest.mark.parametrize("channels", [False, True])
+def test_mda_geometry_refusal_precedes_effects(channel_rig, monkeypatch, tmp_path, channels):
+    ctrl, manager, guard, settings = channel_rig
+    from pathlib import Path
+    root = tmp_path / "new-root"
+    settings["save_dir"] = str(root)
+    ctrl.core.presets["Cy5"] = [("Camera", "Binning", "2")]
+    directory_calls, prompts = [], []
+    prepare = tools._mda_prepare_save_dir
+    def prepare_dir(path):
+        directory_calls.append(Path(path))
+        prepare(path)
+    monkeypatch.setattr(tools, "_mda_prepare_save_dir", prepare_dir)
+    monkeypatch.setattr(tools, "CONFIRM_FN", lambda prompt, **kw: prompts.append(prompt) or not channels)
+    if channels:
+        settings.update(channels=["DAPI", "Cy5"], exposure_ms=[13, 27])
+        with pytest.raises(tools.SafetyViolation, match="Camera.Binning"):
+            tools.run_mda(ctrl, guard, settings)
+        assert (manager.calls, directory_calls, ctrl.core.exposures, prompts) == ([], [], [], [])
+        assert not root.exists()
+    else:
+        assert tools.run_mda(ctrl, guard, settings)["outcome"] == "completed"
+        assert directory_calls == [root]
+        assert len(prompts) == 1
+        assert ctrl.core.exposures == [10]
+
+
+@pytest.mark.parametrize("changes,match", [
+    ({"channels": []}, "channels"),
+    ({"channels": [""]}, "channels"),
+    ({"channels": None}, "channels"),
+    ({"channels": ["DAPI", "DAPI"]}, "duplicate"),
+    ({"channels": ["DAPI", "Cy5"], "exposure_ms": [13]}, "one exposure per channel"),
+    ({"exposure_ms": [13]}, "one exposure per channel"),
+    ({"channels": ["DAPI"], "exposure_ms": [0]}, "finite positive"),
+    ({"channels": ["DAPI"], "exposure_ms": [float("inf")]}, "finite positive"),
+    ({"channels": ["DAPI"], "exposure_ms": [float("nan")]}, "finite positive"),
+    ({"channels": ["DAPI"], "exposure_ms": [True]}, "finite positive"),
+    ({"channels_first": True}, "channels_first"),
+])
+def test_mda_channel_shape_refuses_before_builder(channel_rig, changes, match):
+    ctrl, manager, guard, settings = channel_rig
+    with pytest.raises(ValueError, match=match):
+        tools.run_mda(ctrl, guard, {**settings, **changes})
+    assert manager.calls == []
+    assert ctrl.core.exposures == []
+    assert tools.run_mda(ctrl, guard, settings)["outcome"] == "completed"
+    assert ctrl.core.exposures == [10]
+
+
+@pytest.mark.parametrize("channels", [False, True])
+def test_mda_unreadable_spec_refuses_before_consent(channel_rig, monkeypatch, channels):
+    from tests.mda_fakes import ChannelSpec
+
+    ctrl, manager, guard, settings = channel_rig
+    def unreadable(self):
+        raise AttributeError("no bridge exposure accessor")
+    monkeypatch.setattr(ChannelSpec, "exposure", unreadable)
+    prompts = []
+    monkeypatch.setattr(tools, "CONFIRM_FN", lambda *args, **kw: prompts.append(args) or True)
+    if channels:
+        settings.update(channels=["DAPI", "Cy5"], exposure_ms=10)
+        with pytest.raises(tools.SafetyViolation, match="unreadable"):
+            tools.run_mda(ctrl, guard, settings)
+        assert not prompts and not ctrl.core.exposures and "start" not in manager.calls
+    else:
+        assert tools.run_mda(ctrl, guard, settings)["outcome"] == "completed"
+        assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("route", ["control", "scalar", "omitted", "readback-limit"])
+def test_mda_scalar_default_and_exposure_guard(channel_rig, monkeypatch, route):
+    from tests.mda_fakes import ChannelSpecBuilder
+
+    ctrl, manager, guard, settings = channel_rig
+    checked = []
+    prompts = []
+    def check(exposure):
+        checked.append(exposure)
+        if exposure > 25:
+            raise tools.SafetyViolation("test exposure limit")
+    monkeypatch.setattr(guard, "check_exposure", check)
+    monkeypatch.setattr(tools, "CONFIRM_FN", lambda prompt, **kw: prompts.append(prompt) or False)
+    if route != "control":
+        settings.update(channels=["DAPI", "Cy5"], exposure_ms=13)
+    if route == "omitted":
+        del settings["exposure_ms"]
+    if route == "readback-limit":
+        build = ChannelSpecBuilder.build
+        def over_limit(self):
+            spec = build(self)
+            if self.preset == "Cy5":
+                spec._exposure = 29
+            return spec
+        monkeypatch.setattr(ChannelSpecBuilder, "build", over_limit)
+        with pytest.raises(tools.SafetyViolation, match="test exposure limit"):
+            tools.run_mda(ctrl, guard, settings)
+        assert checked == [13, 13, 13, 29]
+        assert not prompts
+    else:
+        response = tools.run_mda(ctrl, guard, settings)
+        assert "declined" in response["error"]
+        if route == "control":
+            assert checked == [10]
+            assert "2 frames, 10 ms/frame" in prompts[0]
+        else:
+            ms = 10 if route == "omitted" else 13
+            assert checked == [ms] * 4
+            assert f"4 images, DAPI: {ms} ms, Cy5: {ms} ms" in prompts[0]
+    assert "start" not in manager.calls and not ctrl.core.exposures
+
+
+@pytest.mark.parametrize("channels", [False, True])
+def test_mda_rollover_discloses_whole_time_points(channel_rig, monkeypatch, channels):
+    ctrl, _, guard, settings = channel_rig
+    settings["n_frames"] = 4
+    if channels:
+        settings["channels"] = ["DAPI", "Cy5"]
+    monkeypatch.setattr(tools, "_ndtiff_frame_bound", lambda _: 3)
+    monkeypatch.setattr(tools, "CONFIRM_FN", lambda *args, **kwargs: False)
+    events = []
+    tools.execute_tool("run_mda", {"settings": settings}, ctrl, guard, acquisition_event_sink=events.append)
+    event, = [event for event in events if event["type"] == "acquisition_disclosure"]
+    assert event["gated"] is False
+    if channels:
+        assert event["images"] == 8
+        assert "after 3 images" in event["clauses"][0]
+        assert "1 whole time points" in event["clauses"][1]
+    else:
+        assert event["frames"] == 4
+        assert "as early as frame 3" in event["clauses"][0]

@@ -191,10 +191,13 @@ effect** (finding 4).
 
 **D8 — `run_mda` builds `ChannelSpec`s** (findings 5, 6, 11).
 
-- **Settings:** settings gain `channels` and `exposure_ms` per D1, and
-  `channels_first` per D2 if P2b settles the mapping.
+- **Settings:** settings gain `channels` and `exposure_ms` per D1.
+  `run_mda` has no slices, so it omits `channels_first` and sets
+  `acq_order_mode=0` explicitly when channels are enabled.
 - **Specs:** each `ChannelSpec` gets `channelGroup`, `config` and an
   **explicit** `exposure` (fact 3). Colour stays at its default.
+  With channels enabled, the runner skips the Core exposure write because
+  P2a showed that Studio uses the spec exposures.
 - **Bridge construction:**
   - Instances (`ChannelSpec$Builder`, `java.util.ArrayList`) go through the
     existing `JavaObject` constructor path (`controller.py:771`).
