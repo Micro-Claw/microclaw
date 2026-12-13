@@ -12274,3 +12274,43 @@ EXERCISED (all `batch`, owed to triggered illumination), P2 76 PASS. D2's
 `acqOrderMode` mapping is settled (0/2 channel-innermost, 1/3 stack per
 channel). D10 measured a cancelled run reading back a different preset from
 its last saved image, on both routes. R184 opened.
+
+## design/93 block 93a — several channels in one pycro-manager acquisition (PR #76)
+
+**An inlined check must not inline its authority.** The first round's emitted
+preset preflight re-derived authorization from the export-time `SafetyGuard`.
+That inlined about 700 lines into every multichannel export: 1382 lines for one
+channel against 680 without one. The revision records what the tool authorized,
+`authorized_preset_effects`, and the script compares the live preset to it. The
+one-channel export dropped to 710 lines. On the rig, a copy with one effect
+added refused before writing a dataset. Replay the decision the tool made, not
+the machinery that made it.
+
+**Review still found what the runner's tests did not.** Round 1 had four
+findings and the runner had found none:
+- the inlined guard above;
+- a tile return-to-centre gated on success, which stranded the stage after an error;
+- a new `execute_tool` guard that broke the real-interrupt test 3/3;
+- a `channels_first` argument on `run_timelapse` that could only refuse.
+
+The mutations were caught except at one site. A scalar ledger charge passed
+`test_acquisition_budgets.py` and was caught only by the export test's
+mixed-exposure case. That is a fixture that never mixes exposures, and it is
+the case the block exists for.
+
+**Gate the caveat's own mechanism.** The runner's R71 limb opened the dataset
+folder. That goes to Micro-Manager's viewer, which has named axes anyway, so
+the limb could only have passed. The caveat is about the TIFF stack in ImageJ.
+The limb now opens that file, and the selftest asserts the call. The answer was
+NO, as the caveat says.
+
+**Name the window an operator pastes into.** "Paste S1, approve, type DONE" was
+answered by pasting S1 into the gate console twice before DONE. The loop's
+DONE check absorbed it at no cost. A prompt whose answer is free text should
+say which window takes the paste.
+
+**Counts.** One runner turn plus one revision. Full suite 6144 passed,
+149 skipped. One full run hung once and was not reproduced in four reruns,
+cause not identified (R185). CI was green on Ubuntu and Windows. The demo gate
+passed on round 1 with 21 of 21 limbs and no product or gate defects. D5 has no
+rig evidence, because nothing on the demo machine batches.

@@ -933,7 +933,7 @@ class TestSetChannel:
         mock_ctrl.core.get_available_configs.return_value = []
         with pytest.raises(SafetyViolation, match="cannot drive a channel axis") as caught:
             run_zstack(mock_ctrl, unconstrained_guard, z_start_um=0, z_end_um=1,
-                       z_step_um=1, save_dir="d", channel="640")
+                       z_step_um=1, save_dir="d", channels=["640"])
         assert "set_channel first" in str(caught.value)
 
     def test_acquisition_channel_axis_still_runs_on_a_preset_rig(
@@ -948,7 +948,7 @@ class TestSetChannel:
         monkeypatch.setattr(tools, "_acquire_with_hooks", lambda *a, **k: "/data/x")
         monkeypatch.setattr(tools, "_reservation_report", lambda r: {})
         out = tools.run_zstack(mock_ctrl, unconstrained_guard, z_start_um=0,
-                               z_end_um=1, z_step_um=1, save_dir="d", channel="DAPI")
+                               z_end_um=1, z_step_um=1, save_dir="d", channels=["DAPI"])
         assert out["dataset_path"] == "/data/x"
 
 
@@ -3297,7 +3297,7 @@ class TestRunTimelapseExposure:
         from microclaw.tools import run_timelapse
         monkeypatch.setattr("microclaw.tools._acquire_with_hooks", lambda *a, **k: "/tmp/ds")
         run_timelapse(mock_ctrl, default_guard, n_frames=1, interval_s=0.0,
-                      save_dir="/tmp", channel="DAPI", exposure_ms=50.0)
+                      save_dir="/tmp", channels=["DAPI"], exposure_ms=50.0)
         mock_ctrl.core.set_exposure.assert_not_called()
 
 

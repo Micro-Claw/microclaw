@@ -25,6 +25,19 @@ def _headless_studio(monkeypatch):
     monkeypatch.setattr("pycromanager.Studio", unavailable)
 
 
+class StrVector:
+    """Bridge-shaped mmcorej string vector."""
+    def __init__(self, values): self._values = list(values)
+    def size(self): return len(self._values)
+    def get(self, index): return self._values[index]
+    def __iter__(self): raise TypeError("Java vector is not iterable")
+
+
+class PresetConfig(StrVector):
+    """mmcorej Configuration exposes getSetting, snake-cased by pyjavaz."""
+    get_setting = StrVector.get
+
+
 class Guard:
     def __init__(self, root):
         self.root = Path(root)
@@ -396,11 +409,6 @@ def test_emitted_autofocus_settles_delayed_stage_and_prints_envelope(
 def test_emitted_property_probe_defines_and_drives_every_helper(
     tmp_path, monkeypatch, capsys
 ):
-    class StrVector:
-        """Bridge-shaped string vector: deliberately not Python-iterable."""
-        def __init__(self, values): self._values = list(values)
-        def size(self): return len(self._values)
-        def get(self, index): return self._values[index]
 
     spec = {"device": "lock", "property": "status",
             "in_focus_values": ["in"]}
@@ -1007,6 +1015,9 @@ def test_script_runs_past_a_call_that_did_nothing_to_the_one_that_ran(tmp_path):
         xy = (0.0, 0.0)
         def set_xy_position(self, x, y):
             visited.append((x, y)); DemoCore.xy = (float(x), float(y))
+        def get_available_configs(self, group): return StrVector(["DAPI"])
+        def get_camera_device(self): return "Camera"
+        def get_config_data(self, group, preset): return PresetConfig([])
         def get_xy_stage_device(self): return "XY"
         def get_x_position(self): return DemoCore.xy[0]
         def get_y_position(self): return DemoCore.xy[1]
@@ -4649,6 +4660,8 @@ def hooked_engine(monkeypatch, tmp_path):
         def __init__(self, field="peaked"):
             self.field, self.z, self.xy, self.exposure = field, 3., (0., 0.), 10.
             self.trace, self.probes, self.captures = [], [], []
+            self.presets = {"DAPI": [], "FITC": [], "Cy5": []}
+            self.current_channel = "DAPI"
             self.fail_write = False
             self.stuck = False
             self.images = []
@@ -4671,7 +4684,13 @@ def hooked_engine(monkeypatch, tmp_path):
             if self.fail_write: raise RuntimeError("exposure write failed")
             self.exposure = float(exposure)
             self.trace.append(("exposure", self.exposure))
-        def set_config(self, group, preset): self.trace.append(("channel", group, preset))
+        def get_available_configs(self, group): return StrVector(self.presets)
+        def get_config_data(self, group, preset): return PresetConfig(self.presets[preset])
+        def get_camera_device(self): return "Camera"
+        def get_current_config(self, group): return self.current_channel
+        def set_config(self, group, preset):
+            self.current_channel = preset
+            self.trace.append(("channel", group, preset))
         def get_image_width(self): return 128
         def get_image_height(self): return 128
         def get_bytes_per_pixel(self): return 2
@@ -4688,7 +4707,8 @@ def hooked_engine(monkeypatch, tmp_path):
         def get_tagged_image(self):
             return SimpleNamespace(pix=self.frame(), tags={"Width": 128, "Height": 128})
 
-    state = SimpleNamespace(core=Core(), backends=[], guard=guard, events=multi_d_acquisition_events)
+    state = SimpleNamespace(core=Core(), backends=[], guard=guard,
+                            events=multi_d_acquisition_events, saved_limit=None)
 
     class Backend:
         def __init__(self, **kwargs):
@@ -4723,10 +4743,14 @@ def hooked_engine(monkeypatch, tmp_path):
                 if post is not None:
                     state.core.trace.append(("post", dict(event["axes"]), state.core.z))
                     event = post(event)
+                # Cancellation can leave a preset applied for an exposure whose
+                # image never reaches the writer (design/93 probe P1f).
+                if state.saved_limit is not None and index >= state.saved_limit:
+                    break
                 state.core.captures.append((dict(event["axes"]), state.core.xy, state.core.z))
                 state.core.trace.append(("capture", dict(event["axes"]), state.core.z))
                 image = state.core.images[index] if state.core.images else state.core.frame()
-                metadata = {"Axes": dict(event["axes"]), "PositionName": event["axes"].get("position"),
+                metadata = {"Axes": dict(event["axes"]), "Channel": "Default", "PositionName": event["axes"].get("position"),
                             "XPosition_um_Intended": event.get("x"), "YPosition_um_Intended": event.get("y"),
                             "ZPosition_um_Intended": event.get("z")}
                 process = self.kwargs.get("image_process_fn")
@@ -4940,8 +4964,9 @@ def test_80b_hookless_bytes_pin_includes_81_whole_plan_preflight(tmp_path):
     # event construction before the position loop. The acquisition body is unchanged.
     # 79c-2 added 18 lines: the timing-clock seam `settle_stage_move` and
     # `settle_xy_move` now read, inlined so a standalone span cannot NameError.
-    assert len(source.splitlines()) == 563
-    assert hashlib.sha256(source.encode()).hexdigest() == "44fe91d34f0bac17b9b75ead224d383f1f69f70dbf7187200a4412c21b3805ac"
+    # Block 93a supplies explicit order before dispatch.
+    assert len(source.splitlines()) == 565
+    assert hashlib.sha256(source.encode()).hexdigest() == "0388479a9013e23f597dcda639ae4afe7d469cc1143e3ec06fb4bb3128d85686"
 
 
 def test_80b_rendered_dependencies_appear_once_and_refusals_add_none(tmp_path):
@@ -5525,7 +5550,7 @@ def test_emitted_acquire_on_hit_guards_generated_extrema(tmp_path, monkeypatch, 
     # hit is runtime input, not a recorded trace substituted by the emitter.
     monkeypatch.setattr(tools, '_adaptive_hook_export', lambda _: ('', 'object()', True))
     params = tools.RecordedParams({
-        'protocol': 'timelapse', 'protocol_params': {'n_frames': 1, 'interval_s': 0, 'channel': 'DAPI'},
+        'protocol': 'timelapse', 'protocol_params': {'n_frames': 1, 'interval_s': 0, 'channels': ['DAPI']},
         'positions': [dict(name='seed', x_um=0., y_um=0.)], 'hook_strategy': 'saved',
         '_export_safety_limits': {'x_um': (-1., 1.), 'y_um': (-1., 1.),
                                   'z_um': (0., maximum), 'exposure_ms': (0., None)},
@@ -5539,7 +5564,7 @@ def test_emitted_acquire_on_hit_guards_generated_extrema(tmp_path, monkeypatch, 
     runnable = '\n'.join([
         'import math', 'from pathlib import Path', 'from typing import Any',
         '_HERE = Path(__file__).parent', 'core = Core()',
-        inspect.getsource(tools._build_acquisition_events),
+        tools._acquisition_events_source(),
         tools._export_guard_source(params['_export_safety_limits']),
         "hits = [dict(name='hit', x_um=0., y_um=0., z_um=60.)]", phase,
     ])
@@ -5654,3 +5679,150 @@ def test_malformed_analysis_history_preserves_later_export_step(tmp_path, hooked
     assert 'core.set_exposure(12)' in source
     hooked_engine.execute(source)
     assert hooked_engine.core.exposure == 12
+
+
+@pytest.mark.parametrize("recorded_channels", [
+    {"channel": "DAPI"}, {"channels": ["DAPI"]}, {"channels": ["DAPI", "FITC"]},
+])
+@pytest.mark.parametrize("refusal", [None, "geometry", "changed", "missing"])
+def test_multichannel_position_export_executes_preset_preflight(
+    tmp_path, hooked_engine, recorded_channels, refusal,
+):
+    from microclaw.safety import ForbiddenProperty
+
+    engine = hooked_engine
+    guard = engine.guard
+    guard._c.workspace_dir = str(tmp_path)
+    presets = recorded_channels.get("channels") or ["DAPI"]
+    tested = presets[-1]
+
+    def setting(device, prop, value):
+        return SimpleNamespace(
+            get_device_label=lambda: device,
+            get_property_name=lambda: prop,
+            get_property_value=lambda: value,
+        )
+
+    engine.core.presets[tested] = [setting("Filter", "Dichroic", "Blue")]
+    params = {
+        **_80B_BASE, "protocol": "zstack", "save_dir": str(tmp_path),
+        "protocol_params": {
+            "z_start_um": 1, "z_end_um": 2, "z_step_um": 1,
+            **recorded_channels,
+            "exposure_ms": [13, 27] if len(presets) == 2 else 13,
+        },
+    }
+    live_params = dict(params["protocol_params"])
+    live_params.pop("channel", None)
+    live_params["channels"] = presets
+    ctrl = SimpleNamespace(core=engine.core, studio=SimpleNamespace(
+        live=lambda: SimpleNamespace(is_live_mode_on=lambda: False),
+    ))
+    recorded_result = tools.run_multiposition_acquisition(
+        ctrl, guard, **{**params, "protocol_params": live_params},
+    )
+    assert recorded_result["status"] == "2/2 positions completed."
+    assert recorded_result["authorized_preset_effects"] == {
+        preset: [["Filter", "Dichroic", "Blue"]] if preset == tested else []
+        for preset in presets
+    }
+    legacy = "channel" in recorded_channels
+    if legacy:
+        recorded_result.pop("authorized_preset_effects")
+
+    engine.core.trace.clear()
+    engine.backends.clear()
+    if refusal == "geometry":
+        engine.core.presets[tested] = [setting("Camera", "Binning", "2")]
+        with pytest.raises(Exception, match="geometry or exposure"):
+            tools.run_multiposition_acquisition(ctrl, guard, **{**params, "protocol_params": live_params})
+        assert not engine.core.trace
+    elif refusal == "changed":
+        engine.core.presets[tested] = [setting("Filter", "Dichroic", "Green")]
+    elif refusal == "missing":
+        del engine.core.presets[tested]
+
+    # Exporting with changed authorization must use the recorded effects.
+    guard._c.forbidden_properties = [ForbiddenProperty("Filter", "Dichroic")]
+    exported = tools.export_session_script(
+        None, guard, "routine.py",
+        completed_call("run_multiposition_acquisition", params, recorded_result),
+    )
+    assert exported["complete"], exported
+    source = (tmp_path / "routine.py").read_text(encoding="utf-8")
+    assert ("predates preset effect recording" in source) == legacy
+    if refusal and (refusal != "changed" or not legacy):
+        expected = {"geometry": "geometry or exposure", "changed": "recorded authorized effects",
+                    "missing": "unavailable"}[refusal]
+        with pytest.raises(Exception, match=expected):
+            engine.execute(source)
+        assert not engine.core.trace
+        assert not engine.backends
+    else:
+        engine.execute(source)
+        assert len(engine.backends) == 2
+        expected = [(z, channel, value) for z in (1, 2)
+                    for channel, value in zip(presets, (13, 27))]
+        for backend in engine.backends:
+            assert [(e["z"], e["axes"]["channel"], e["exposure"])
+                    for e in backend.events] == expected
+
+
+def test_one_channel_export_adds_at_most_forty_lines(tmp_path):
+    params = {**_80B_BASE, "protocol": "zstack"}
+    shape = {"z_start_um": 1, "z_end_um": 2, "z_step_um": 1}
+    lengths = []
+    for channels in ([], ["DAPI"]):
+        protocol_params = {**shape, **({"channels": channels} if channels else {})}
+        result = {"authorized_preset_effects": {"DAPI": []}} if channels else {}
+        _, _, source = export(tmp_path, completed_call(
+            "run_multiposition_acquisition", {**params, "protocol_params": protocol_params}, result,
+        ))
+        lengths.append(len(source.splitlines()))
+        (tmp_path / "routine.py").unlink()
+    assert 0 < lengths[1] - lengths[0] <= 40
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("partial", [False, True])
+def test_multichannel_saved_axes_charge_full_and_partial_runs(
+    tmp_path, hooked_engine, count, partial,
+):
+    engine = hooked_engine
+    engine.core.current_channel = "entry"
+    ctrl = SimpleNamespace(core=engine.core)
+    channels = ["DAPI", "FITC"][:count]
+    engine.saved_limit = count if partial else None
+    result = tools.run_zstack(
+        ctrl, engine.guard, z_start_um=1, z_end_um=2, z_step_um=1,
+        save_dir=str(tmp_path), channels=channels, exposure_ms=[13, 27][:count],
+    )
+    ledger = tools._acquisition_ledger(ctrl)
+    planes_saved = 1 if partial else 2
+    assert ledger.frames == planes_saved * count
+    assert ledger.illuminated_ms == planes_saved * sum([13, 27][:count])
+    assert ledger._reserved_illuminated_ms == 0
+    assert result["last_planned_channel"] == channels[-1]
+    assert result["final_channel"] == (channels[0] if partial else channels[-1])
+    if partial and count == 2:
+        assert engine.backends[-1].saved[-1]["channel"] == "FITC"
+        assert result["final_channel"] == "DAPI"
+
+
+@pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
+def test_omitted_exposure_matches_core_in_live_and_emitted_events(tmp_path, hooked_engine, channels):
+    engine = hooked_engine
+    engine.core.exposure = 41
+    ctrl = SimpleNamespace(core=engine.core)
+    params = {"channels": channels, "n_frames": 1, "interval_s": 0.1,
+              "save_dir": str(tmp_path)}
+    result = tools.run_timelapse(ctrl, engine.guard, **params)
+    live_events = engine.backends[-1].events
+    assert tools._acquisition_ledger(ctrl).illuminated_ms == 41 * len(channels)
+    _, exported, source = export(tmp_path, completed_call("run_timelapse", params, result))
+    assert exported["complete"], exported
+    engine.execute(source)
+    assert engine.backends[-1].events == live_events
+    assert [event.get("exposure") for event in live_events] == (
+        [41, 41] if len(channels) == 2 else [None]
+    )

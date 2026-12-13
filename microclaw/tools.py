@@ -19,7 +19,7 @@ import threading
 import time
 import weakref
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -121,6 +121,9 @@ from microclaw.image_analysis import (
 )
 from microclaw.paths import TEXT_SUFFIXES, open_in_editor
 from microclaw.safety import SafetyGuard, SafetyViolation
+from microclaw.authorization import (
+    CHANNEL_CONFIG_GROUP, _authorize_channel_effect, _expand_preset, authorize_channel,
+)
 from microclaw.acquisition import AcquisitionLedger, AcquisitionPlan, Reservation, plan_events
 from microclaw.calibration import resolve_calibration
 from microclaw.conversation import AcquisitionDiagnosticWriter
@@ -240,15 +243,13 @@ def _adaptive_timelapse_runtime_plan(
     base_duration_s = max(
         accounting_plan.estimated_duration_s, scheduled_duration_s,
     )
-    return AcquisitionPlan(
-        frames=accounting_plan.frames,
-        exposure_ms_per_frame=accounting_plan.exposure_ms_per_frame,
+    return replace(
+        accounting_plan,
         estimated_duration_s=(
             base_duration_s
             + accounting_plan.frames
             * ADAPTIVE_TIMELAPSE_SOFTWARE_ALLOWANCE_S_PER_FRAME
         ),
-        estimated_bytes=accounting_plan.estimated_bytes,
         hardware_sequenced_burst=False,
         software_allowance_s_per_frame=(
             ADAPTIVE_TIMELAPSE_SOFTWARE_ALLOWANCE_S_PER_FRAME
@@ -332,6 +333,84 @@ def one_line(reason: object) -> str:
     return " ".join(str(reason).split())
 
 
+def _emitted_preset_preflight(record, channels):
+    if not channels:
+        return ""
+    from microclaw.authorization import CHANNEL_CONFIG_GROUP
+
+    recorded_effects = record.result.get("authorized_preset_effects")
+    lines = [
+        "class SafetyViolation(Exception): pass",
+        inspect.getsource(_validate_preset_geometry),
+        f"_group = {CHANNEL_CONFIG_GROUP!r}",
+        "_presets = core.get_available_configs(_group)",
+        "_available = {str(_presets.get(i)) for i in range(_presets.size())}",
+    ]
+    if recorded_effects is None:
+        lines.append("# This recorded run predates preset effect recording.")
+    else:
+        lines.append(f"_authorized_effects = {recorded_effects!r}")
+    lines.extend([
+        f"for _preset in {channels!r}:",
+        "    if _preset not in _available:",
+        '        raise SafetyViolation(f"Channel preset {_preset!r} is unavailable in {_group}.")',
+        "    _config = core.get_config_data(_group, _preset)",
+        "    _effects = []",
+        "    for _i in range(_config.size()):",
+        "        _setting = _config.get_setting(_i)",
+        "        _effects.append([str(_setting.get_device_label()),",
+        "                         str(_setting.get_property_name()),",
+        "                         str(_setting.get_property_value())])",
+        "    _validate_preset_geometry(core, _preset, _effects)",
+    ])
+    if recorded_effects is not None:
+        lines.extend([
+            "    if _effects != _authorized_effects.get(_preset):",
+            '        raise SafetyViolation(f"Channel preset {_preset!r} differs from its recorded authorized effects.")',
+        ])
+    return "\n".join([*lines, ""])
+
+
+def _emitted_mixed_exposure_check(channels, events, *, check_guard=True):
+    if len(channels or ()) < 2:
+        return ""
+    return (
+        f"for _exposure in {{event['exposure'] for event in {events}}}:\n"
+        "    if not math.isfinite(_exposure) or _exposure <= 0:\n"
+        "        raise SafetyViolation('Exposure must be finite and positive')\n"
+        + ("    guard.check_exposure(_exposure)\n" if check_guard else "")
+    )
+
+
+def _emitted_event_expression(event_args, params):
+    shape = dict(event_args)
+    builder = "multi_d_acquisition_events"
+    if "z_start" in shape:
+        shape["channels_first"] = params.get("channels_first", False)
+        builder = "_build_acquisition_events"
+    count = len(shape.get("channels") or ())
+    fallback = (f", channel_exposures_ms=[float(core.get_exposure())] * {count}"
+                if count > 1 and "channel_exposures_ms" not in shape else "")
+    return f"{builder}(**{shape!r}{fallback})"
+
+
+def _emitted_channel_args(params, *, position_outer=False, channel_axis=True):
+    try:
+        channels, exposures, order = _channel_shape(
+            params.get("channels"), params.get("exposure_ms"),
+            params.get("channels_first", False),
+        )
+    except ValueError as exc:
+        raise CannotEmit(str(exc)) from exc
+    kwargs = {"order": "p" + order[0] + order[2:] if position_outer else order}
+    if channel_axis and channels:
+        from microclaw.authorization import CHANNEL_CONFIG_GROUP
+        kwargs.update(channel_group=CHANNEL_CONFIG_GROUP, channels=channels)
+        if exposures is not None:
+            kwargs["channel_exposures_ms"] = exposures
+    return kwargs, exposures or ()
+
+
 def _emit_acquisition(
     shape: dict[str, Any], params: dict[str, Any], default_name: str
 ) -> str:
@@ -339,27 +418,29 @@ def _emit_acquisition(
     if "z_start" in shape and not params.get("_export_safety_limits"):
         raise CannotEmit("the record carries no export-time safety limits for the Z sweep")
     event_args = dict(shape)
-    channel = params.get("channel")
-    exposure = params.get("exposure_ms")
-    if channel:
-        from microclaw.authorization import CHANNEL_CONFIG_GROUP
-        event_args.update(channel_group=CHANNEL_CONFIG_GROUP, channels=[channel])
-        if exposure is not None:
-            event_args["channel_exposures_ms"] = [exposure]
-    prefix = ""
-    if not channel and exposure is not None:
-        prefix = f"core.set_exposure({exposure!r})\n"
+    channel_args, exposures = _emitted_channel_args(params)
+    event_args.update(channel_args)
+    prefix = _emitted_preset_preflight(params, channel_args.get("channels"))
+    limits = params.get("_export_safety_limits")
+    if limits and "z_start" not in shape and (exposures or len(channel_args.get("channels") or ()) > 1):
+        prefix += _export_guard_source(limits)
+        prefix += "".join(f"guard.check_exposure({value!r})\n" for value in exposures)
+    exposure_write = (f"core.set_exposure({exposures[0]!r})\n"
+                      if exposures and not channel_args.get("channels") else "")
     if "z_start" not in shape:
-        return (prefix + f"events = multi_d_acquisition_events(**{event_args!r})\n"
+        return (prefix + f"events = {_emitted_event_expression(event_args, params)}\n"
+                + _emitted_mixed_exposure_check(event_args.get("channels"), "events", check_guard=bool(limits))
+                + exposure_write
                 + f"with Acquisition(directory=str(_HERE), name={params.get('name', default_name)!r}) as acq:\n"
                 + "    acq.acquire(events)")
     return (
         _acquisition_events_source() + "\n"
-        + f"events = _build_acquisition_events(**{event_args!r})\n"
+        + f"events = {_emitted_event_expression(event_args, params)}\n"
         + _export_guard_source(params["_export_safety_limits"])
         + "guard.check_z(min(event['z'] for event in events))\n"
         + "guard.check_z(max(event['z'] for event in events))\n"
-        + prefix
+        + "".join(f"guard.check_exposure({value!r})\n" for value in exposures)
+        + prefix + _emitted_mixed_exposure_check(event_args.get("channels"), "events") + exposure_write
         + f"with Acquisition(directory=str(_HERE), name={params.get('name', default_name)!r}) as acq:\n"
         + "    acq.acquire(events)"
     )
@@ -770,14 +851,12 @@ def _emit_multiposition(params: RecordedParams) -> str:
             raise CannotEmit(f"unknown recorded hooked protocol {protocol!r}")
         split = protocol == "timelapse" and order == "position_then_time" and shape["time_interval_s"] > 0
         groups = [[p] for p in positions] if split else [positions]
-        channel = protocol_params.get("channel")
-        exposure = protocol_params.get("exposure_ms")
-        if channel:
-            from microclaw.authorization import CHANNEL_CONFIG_GROUP
-            shape.update(channel_group=CHANNEL_CONFIG_GROUP, channels=[channel])
-            if exposure is not None:
-                shape["channel_exposures_ms"] = [exposure]
-        prefix = (
+        channel_args, exposures = _emitted_channel_args(
+            protocol_params, position_outer=order == "position_then_time"
+            and (protocol == "timelapse" or len(protocol_params.get("channels") or ()) > 1),
+        )
+        shape.update(channel_args)
+        prefix = _emitted_preset_preflight(params, shape.get("channels")) + (
             "# These counters report delivery and hook probes; they enforce no dose budget.\n"
             "print('HOOK ACQUISITION ENVELOPE: this script enforces no dose budget.')\n"
             if hook else ""
@@ -801,9 +880,10 @@ def _emit_multiposition(params: RecordedParams) -> str:
                 prefix += f"guard.check_xy({position['x_um']!r}, {position['y_um']!r})\n"
                 if protocol != "zstack" and position.get("z_um") is not None:
                     prefix += f"guard.check_z({position['z_um']!r})\n"
-            if exposure is not None:
+            for exposure in exposures:
                 prefix += f"guard.check_exposure({exposure!r})\n"
-        exposure_write = f"core.set_exposure({exposure!r})\n" if exposure is not None and not channel else ""
+        exposure_write = (f"core.set_exposure({exposures[0]!r})\n"
+                          if exposures and not shape.get("channels") else "")
         preflight = [_acquisition_events_source()] if protocol == "zstack" else []
         lines = [hook_source + prefix,
                  f"# acquisition_order={order}; timing={params.result.get('timing', {}).get('strategy')!r}; requested_interval_s={protocol_params.get('interval_s')!r}"]
@@ -849,8 +929,8 @@ def _emit_multiposition(params: RecordedParams) -> str:
                           inspect.getsource(_refuse_sequenced_time_axis),
                           f"_refuse_sequenced_time_axis({shape['num_time_points']!r}, "
                           f"{shape['time_interval_s']!r}, hook=hook)"]
-            builder = "_build_acquisition_events" if protocol == "zstack" else "multi_d_acquisition_events"
-            preflight.append(f"_events_{index} = {builder}(**{event_shape!r})")
+            preflight.append(f"_events_{index} = {_emitted_event_expression(event_shape, protocol_params)}")
+            preflight.append(_emitted_mixed_exposure_check(event_shape.get("channels"), f"_events_{index}"))
             if guarded_plan:
                 preflight += [f"_zs = [e['z'] for e in _events_{index} if 'z' in e]",
                               "if _zs:", "    guard.check_z(min(_zs))", "    guard.check_z(max(_zs))"]
@@ -946,15 +1026,10 @@ def _emit_multiposition(params: RecordedParams) -> str:
     else:
         raise CannotEmit(f"unknown recorded multiposition protocol {protocol!r}")
     event_args = dict(shape)
-    channel = protocol_params.get("channel")
-    exposure = protocol_params.get("exposure_ms")
-    if channel:
-        from microclaw.authorization import CHANNEL_CONFIG_GROUP
-        event_args.update(channel_group=CHANNEL_CONFIG_GROUP, channels=[channel])
-        if exposure is not None:
-            event_args["channel_exposures_ms"] = [exposure]
-    elif exposure is not None:
-        lines.append(f"    core.set_exposure({exposure!r})")
+    channel_args, exposures = _emitted_channel_args(protocol_params, position_outer=True)
+    event_args.update(channel_args)
+    if exposures and not event_args.get("channels"):
+        lines.append(f"    core.set_exposure({exposures[0]!r})")
     timing_strategy = "per_position_clock" if protocol == "timelapse" else "no_time_axis"
     lines.append(f"    # acquisition_order={order}; timing={timing_strategy}; requested_interval_s={protocol_params.get('interval_s')!r}")
     lines.extend([
@@ -966,10 +1041,11 @@ def _emit_multiposition(params: RecordedParams) -> str:
     limits = params.get("_export_safety_limits")
     if not limits:
         raise CannotEmit("the record carries no export-time safety limits for the position plan")
-    builder = "_build_acquisition_events" if protocol == "zstack" else "multi_d_acquisition_events"
     preflight = ([_acquisition_events_source()] if protocol == "zstack" else [])
-    preflight += [_export_guard_source(limits),
-                  f"_planned_events = {builder}(**{event_args!r})"]
+    preflight += [_emitted_preset_preflight(params, event_args.get("channels")),
+                  _export_guard_source(limits),
+                  f"_planned_events = {_emitted_event_expression(event_args, protocol_params)}"]
+    preflight.extend(f"guard.check_exposure({value!r})" for value in exposures)
     if protocol == "zstack":
         preflight += ["guard.check_z(min(e['z'] for e in _planned_events))",
                       "guard.check_z(max(e['z'] for e in _planned_events))"]
@@ -977,6 +1053,7 @@ def _emit_multiposition(params: RecordedParams) -> str:
         preflight.append(f"guard.check_xy({position['x_um']!r}, {position['y_um']!r})")
         if position.get("z_um") is not None:
             preflight.append(f"guard.check_z({position['z_um']!r})")
+    preflight.append(_emitted_mixed_exposure_check(event_args.get("channels"), "_planned_events"))
     lines = preflight + lines
     return "\n".join(lines)
 
@@ -1049,7 +1126,22 @@ def _recorded_tool_calls(records: list[dict]) -> list[tuple[str, RecordedParams]
             name = block.get("name") if isinstance(block, dict) else block.name
             params = block.get("input", {}) if isinstance(block, dict) else block.input
             block_id = block.get("id") if isinstance(block, dict) else block.id
-            recorded_params = RecordedParams(dict(params), results.get(str(block_id)))
+            params = dict(params)
+            if name in {"run_zstack", "run_timelapse"}:
+                if "channel" in params:
+                    legacy = params.pop("channel")
+                    if legacy:
+                        params.setdefault("channels", [legacy])
+            elif name in {"run_multiposition_acquisition", "run_tile_acquisition",
+                          "run_multiposition_with_autofocus", "run_adaptive_survey"}:
+                protocol_params = params.get("protocol_params")
+                if isinstance(protocol_params, dict) and "channel" in protocol_params:
+                    protocol_params = dict(protocol_params)
+                    legacy = protocol_params.pop("channel")
+                    if legacy:
+                        protocol_params.setdefault("channels", [legacy])
+                    params["protocol_params"] = protocol_params
+            recorded_params = RecordedParams(params, results.get(str(block_id)))
             recorded_params["_tool_use_id"] = str(block_id)
             calls.append((str(name), recorded_params))
     return calls
@@ -1801,8 +1893,6 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
             f"{params['interval_s']!r}, hook=hook, hardware_actions="
             f"{any(params.get(key) is not None for key in HOOK_HARDWARE_CAPABILITY_ARGS)!r})",
         ])
-    from microclaw.authorization import CHANNEL_CONFIG_GROUP
-    channel = params.get("channel")
     shape: dict[str, Any]
     if kind == "zstack":
         shape = {"z_start": params["z_start_um"], "z_end": params["z_end_um"],
@@ -1823,7 +1913,7 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
             protocol = "timelapse"
             pp = {
                 "exposure_ms": params.get("exposure_ms"),
-                "channel": params.get("channel"),
+                "channels": params.get("channels"),
             }
             acquire_on_hit = None
         elif positions is None:
@@ -1884,7 +1974,7 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
                     "the unexecuted acquire phase has no recorded intended channel effects"
                 )
             common.append(_emit_recorded_channel_effects(
-                search_effect, pp.get("channel"), label="search channel"
+                search_effect, next(iter(pp.get("channels") or ()), None), label="search channel"
             ))
         if adaptive_timelapse:
             pass
@@ -1902,15 +1992,14 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
             common.extend(
                 f"guard.check_xy({p['x_um']!r}, {p['y_um']!r})" for p in positions
             )
-        if pp.get("exposure_ms") is not None:
-            common.append(f"guard.check_exposure({pp['exposure_ms']!r})")
-        if pp.get("channel") and acquire_on_hit is None:
-            shape["channel_group"] = CHANNEL_CONFIG_GROUP
-            shape["channels"] = [pp["channel"]]
-            if pp.get("exposure_ms") is not None:
-                shape["channel_exposures_ms"] = [pp["exposure_ms"]]
-        elif pp.get("exposure_ms") is not None:
-            common.append(f"core.set_exposure({pp['exposure_ms']!r})")
+        channel_args, exposures = _emitted_channel_args(
+            pp, channel_axis=acquire_on_hit is None,
+        )
+        shape.update(channel_args)
+        common.append(_emitted_preset_preflight(params, shape.get("channels")))
+        common.extend(f"guard.check_exposure({value!r})" for value in exposures)
+        if exposures and not shape.get("channels"):
+            common.append(f"core.set_exposure({exposures[0]!r})")
         adaptive_cap = params["max_frames"] if adaptive_timelapse else None
         adaptive_max_expression = (
             repr(adaptive_cap) if adaptive_timelapse else f"len(events){_plus_reexposures}"
@@ -1932,7 +2021,7 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
         if acquire_on_hit is not None:
             common.append("hits = []")
         common.extend([
-            f"events = {'_build_acquisition_events' if 'z_start' in shape else 'multi_d_acquisition_events'}(**{{k: v for k, v in {shape!r}.items() if v is not None}})",
+            f"events = {_emitted_event_expression(shape, pp)}",
             *( [
                 "def _successor(index):",
                 "    event = dict(events[0])",
@@ -1974,7 +2063,7 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
             acquire_shape_lines = []
             if acquire_on_hit["protocol"] == "timelapse":
                 acquire_shape_lines = [
-                    f"    _shape = {{'num_time_points': {ap['n_frames']!r}, "
+                    f"    _shape = {{'order': 'tpcz', 'num_time_points': {ap['n_frames']!r}, "
                     f"'time_interval_s': {ap.get('interval_s', 0)!r}}}",
                     "    guard.check_z(hit['z_um'])",
                 ]
@@ -2019,19 +2108,16 @@ def _emit_adaptive(params: RecordedParams, kind: str, default_name: str = "adapt
             common.insert(3, build)
             common.insert(4, "guard.check_z(min(e['z'] for e in events))\nguard.check_z(max(e['z'] for e in events))")
         return "\n\n".join(common)
-    exposure_ms = params.get("exposure_ms")
-    if exposure_ms is not None:
-        common.append(f"guard.check_exposure({exposure_ms!r})")
-    if channel:
-        shape.update(channel_group=CHANNEL_CONFIG_GROUP, channels=[channel])
-        if exposure_ms is not None:
-            shape["channel_exposures_ms"] = [exposure_ms]
-    elif exposure_ms is not None:
-        common.append(f"core.set_exposure({exposure_ms!r})")
+    channel_args, exposures = _emitted_channel_args(params)
+    shape.update(channel_args)
+    common.append(_emitted_preset_preflight(params, shape.get("channels")))
+    common.extend(f"guard.check_exposure({value!r})" for value in exposures)
+    if exposures and not shape.get("channels"):
+        common.append(f"core.set_exposure({exposures[0]!r})")
     # laser_slot verifies the rig's trigger pre-flight; it is not a hardware
     # action and therefore intentionally emits no standalone script line.
     common.extend([
-        f"events = {'_build_acquisition_events' if 'z_start' in shape else 'multi_d_acquisition_events'}(**{shape!r})",
+        f"events = {_emitted_event_expression(shape, params)}",
         "planned_hook_z_reach(hook, events, lambda: core.get_position(), guard)",
         *( [f"_NAMED_STAGE_ENVELOPE = {named_stage_envelope!r}",
             f"hook_action_plan = {hook_action_plan!r}",
@@ -2235,7 +2321,7 @@ def export_session_script(
         ))
     ]
     safety_limits = safety_limits_error = None
-    if any(name in {"run_autofocus", "run_zstack", "run_multiposition_acquisition", "run_tile_acquisition", "run_mda"}
+    if any(name in {"run_autofocus", "run_timelapse", "run_zstack", "run_multiposition_acquisition", "run_tile_acquisition", "run_mda"}
            for name, params in included) or hook_runtime_calls:
         # Read strictly: a renamed field must not degrade to "no limits", which
         # would emit a script whose header claims recorded bounds while its seed
@@ -3077,7 +3163,16 @@ def _authorize_acquisition(
         ) if threshold is not None and value >= threshold
     ]
     clauses = []
-    if plan.hardware_sequenced_burst and plan.frames > 1:
+    multi = plan.channels_per_event_group > 1
+    if multi:
+        clauses.append(
+            "The acquisition engine may batch images, including channels within "
+            "one time point. Stop may be delayed during a batch."
+        )
+    if plan.immediate_multichannel_timepoints:
+        clauses.append(f"This may run as one hardware-sequenced burst of {plan.images_per_dataset or plan.frames} images "
+                       "on rigs whose presets sequence.")
+    elif plan.hardware_sequenced_burst and not multi and plan.frames > 1:
         clauses.append(
             f"This is one hardware-sequenced burst of {plan.frames} frames "
             f"({_format_duration(plan.estimated_duration_s)} by the current estimate). "
@@ -3086,9 +3181,19 @@ def _authorize_acquisition(
         )
     raw_bytes_per_frame = plan.estimated_bytes // plan.frames if plan.frames else 0
     raw_frame_bound = _ndtiff_frame_bound(raw_bytes_per_frame)
-    if raw_frame_bound is not None and plan.frames > raw_frame_bound:
+    images_per_dataset = plan.images_per_dataset or plan.frames
+    if multi and raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
+        groups_per_file = raw_frame_bound // (plan.images_per_timepoint or plan.channels_per_event_group)
+        clauses.append(
+            f"Each dataset contains {images_per_dataset:,} images and may cross "
+            f"NDTiff's 4 GiB per-file limit after {raw_frame_bound:,} images."
+        )
+        if groups_per_file:
+            clauses.append(f"To keep a file whole, split into runs of at most {groups_per_file:,} "
+                           "whole time points or planes.")
+    elif not multi and raw_frame_bound is not None and images_per_dataset > raw_frame_bound:
         segment_frames = max(1, raw_frame_bound)
-        segments = math.ceil(plan.frames / segment_frames)
+        segments = math.ceil(images_per_dataset / segment_frames)
         # "as early as", not "before": the bound allows generously for metadata,
         # so the real roll can land after it. Overstating precision here is what
         # design/60 D6 warns against -- do not quote a frame it cannot stand behind.
@@ -3097,7 +3202,7 @@ def _authorize_acquisition(
             if raw_frame_bound >= 1 else "before the first frame is complete"
         )
         clauses.append(
-            f"This acquisition writes at least {plan.estimated_bytes / 1e9:.3g} GB "
+            f"This acquisition writes at least {images_per_dataset * raw_bytes_per_frame / 1e9:.3g} GB "
             f"of raw image data against NDTiff's 4 GiB per-file limit, so it will "
             f"roll to a second file {crossing_text}. "
             "Consider segmenting the acquisition "
@@ -3783,30 +3888,59 @@ def _has_channel_authorization_map(ctrl: MicroscopeController) -> bool:
     """
     return getattr(ctrl, "authorization_map", None) is not None
 
-def _check_acquisition_channel(
-    ctrl: MicroscopeController, guard: SafetyGuard, channel: str
-) -> None:
-    """Gate a channel used as an acquisition *axis*, not as a one-off switch.
+def _validate_preset_geometry(core, preset, effects):
+    camera = str(core.get_camera_device() or "")
+    for device, prop, _ in effects:
+        key = "".join(char for char in prop.lower() if char.isalnum())
+        if ((device == "Core" and key == "camera")
+                or device == camera
+                or key.startswith(("roi", "binning", "exposure"))):
+            raise SafetyViolation(
+                f"Channel preset {preset!r} changes camera geometry or exposure "
+                f"through {device}.{prop}."
+            )
 
-    The acquisition tools hand `channel` straight to pycro-manager as
-    `channel_group="Channel"`, so Micro-Manager's group has to be the thing that
-    defines it. A rig whose channels come from anywhere else (design/41 F6)
-    cannot switch on that axis at all, and must not be allowed to run an
-    acquisition that silently images every plane on whichever line was last on.
-    """
-    from microclaw.authorization import CHANNEL_SOURCE_CONFIG_GROUP, _channel_source
 
-    guard.check_channel(channel)
-    source = _channel_source(ctrl, guard.is_illumination_enable)
-    if source.kind == CHANNEL_SOURCE_CONFIG_GROUP:
-        return
-    raise SafetyViolation(
-        f"This acquisition cannot drive a channel axis for {channel!r}: an "
-        "acquisition switches channels through Micro-Manager's \"Channel\" config "
-        f"group, and this rig has no preset there. {source.describe()} Call "
-        "set_channel first and run the acquisition without a channel argument — "
-        "once per channel if the run needs more than one."
+def _check_acquisition_channels(ctrl, guard, channels):
+    from microclaw.authorization import (
+        CHANNEL_SOURCE_CONFIG_GROUP, _channel_source,
     )
+
+    source = _channel_source(ctrl, guard.is_illumination_enable)
+    if source.kind != CHANNEL_SOURCE_CONFIG_GROUP:
+        raise SafetyViolation(
+            "This acquisition cannot drive a channel axis: it switches channels "
+            'through Micro-Manager\'s "Channel" config group. '
+            f"{source.describe()} Call set_channel first and run the acquisition "
+            "without a channels argument, once per channel if needed."
+        )
+    authorized = {}
+    for preset in channels:
+        guard.check_channel(preset)
+        if preset not in source.names:
+            raise SafetyViolation(f"Channel preset {preset!r} is unavailable in the Channel group.")
+        effects = [
+            [device, prop, "" if value is None else str(value)]
+            for device, prop, value in _expand_preset(ctrl.core, preset, CHANNEL_CONFIG_GROUP)
+        ]
+        _validate_preset_geometry(ctrl.core, preset, effects)
+        authorize_channel(ctrl, preset)
+        for device, prop, value in effects:
+            _authorize_channel_effect(ctrl, guard, device, prop, value, CONFIRM_FN)
+        authorized[preset] = effects
+    return authorized
+
+
+def _final_channel_report(ctrl, events):
+    planned = events[-1].get("axes", {}).get("channel") if events else None
+    if planned is None:
+        return {}
+    result = {"last_planned_channel": planned}
+    try:
+        result["final_channel"] = str(ctrl.core.get_current_config("Channel"))
+    except Exception as exc:
+        result["final_channel_error"] = str(exc)
+    return result
 
 
 def _emit_set_channel(params: RecordedParams) -> str:
@@ -4589,10 +4723,55 @@ class ZSweepShapeError(ValueError):
         self.check = check
 
 
+def _channel_shape(channels, exposure_ms, channels_first):
+    """Normalize presets, explicit exposures and the time-outer axis order."""
+    if channels is not None:
+        if not isinstance(channels, list) or not channels or any(
+            not isinstance(channel, str) or not channel for channel in channels
+        ):
+            raise ValueError("channels must be a non-empty list of preset names.")
+        if len(set(channels)) != len(channels):
+            raise ValueError("channels must not contain duplicate presets.")
+    if not isinstance(channels_first, bool):
+        raise ValueError("channels_first must be a boolean.")
+    if channels_first and len(channels or ()) < 2:
+        raise ValueError("channels_first requires at least two channels.")
+    if isinstance(exposure_ms, list):
+        if not channels or len(exposure_ms) != len(channels):
+            raise ValueError("An exposure_ms list requires one exposure per channel.")
+        exposures = exposure_ms
+    else:
+        exposures = None if exposure_ms is None else [exposure_ms] * len(channels or [None])
+    if exposures is not None and any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        or not math.isfinite(value) or value <= 0 for value in exposures
+    ):
+        raise ValueError("exposure_ms values must be finite positive numbers.")
+    return channels, exposures, "tpcz" if channels_first or len(channels or ()) < 2 else "tpzc"
+
+
+def _channel_exposures(channels, exposure_ms):
+    return _channel_shape(channels, exposure_ms, False)[1] or ()
+
+
+def _refuse_multichannel(channels, arguments, *, always_hooked=False):
+    if not isinstance(channels, list) or len(channels) < 2:
+        return
+    refused = [
+        key for key in ("hook_strategy", *HOOK_CAPABILITY_ARGS, "laser_slot")
+        if arguments.get(key) is not None
+    ]
+    if always_hooked:
+        refused.append("the required hook")
+    if refused:
+        raise ValueError("Multiple channels are incompatible with " + ", ".join(refused) + ".")
+
+
 def _build_acquisition_events(
     *,
-    channel: str | None = None,
-    exposure_ms: float | None = None,
+    channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None,
+    channels_first: bool = False,
     _events: list | None = None,
     **acq_kwargs: Any,
 ) -> list:
@@ -4628,10 +4807,19 @@ def _build_acquisition_events(
             raise ZSweepShapeError(
                 "reversed_range",
                 "Z sweep z_end must be greater than z_start; Microclaw supports ascending sweeps only.")
-    if channel:
-        acq_kwargs.update(channel_group="Channel", channels=[channel])
-        if exposure_ms is not None:
-            acq_kwargs["channel_exposures_ms"] = [exposure_ms]
+    group = acq_kwargs.pop("channel_group", None)
+    if "channel_exposures_ms" in acq_kwargs:
+        exposure_ms = acq_kwargs.pop("channel_exposures_ms")
+    channels, exposures, order = _channel_shape(channels, exposure_ms, channels_first)
+    if channels_first and not sweeps_z:
+        raise ValueError("channels_first requires a Z sweep.")
+    if acq_kwargs.get("order", "").startswith("p"):
+        order = "p" + order[0] + order[2:]
+    acq_kwargs["order"] = order
+    if channels:
+        acq_kwargs.update(channel_group=group or CHANNEL_CONFIG_GROUP, channels=channels)
+        if exposures is not None:
+            acq_kwargs["channel_exposures_ms"] = exposures
     events = multi_d_acquisition_events(**acq_kwargs) if _events is None else _events
     if sweeps_z:
         if not events:
@@ -4658,6 +4846,8 @@ def _acquisition_events_source() -> str:
     here so there is one place to keep in step.
     """
     return (inspect.getsource(ZSweepShapeError) + "\n\n"
+            + f"CHANNEL_CONFIG_GROUP = {CHANNEL_CONFIG_GROUP!r}\n\n"
+            + inspect.getsource(_channel_shape) + "\n\n"
             + inspect.getsource(_build_acquisition_events))
 
 _RUNTIME_FROM_ACCOUNTING_PLAN = object()
@@ -4805,6 +4995,9 @@ def _acquire_with_hooks(
     }
     progress_state = {"last_emitted": None, "phase": "acquiring"}
 
+    accounting_plan = getattr(reservation, "plan", plan)
+    charge_by_channel = bool(getattr(accounting_plan, "exposure_by_channel", None))
+
     def account_saved_frame(axes, dataset):
         with frame_lock:
             saved_at = _acquisition_monotonic()
@@ -4844,7 +5037,9 @@ def _acquire_with_hooks(
             # pycro-manager 1.0.2 calls this after the image is on disk. Unlike
             # image_process_fn, its arguments contain no pixel array, so plain
             # acquisitions retain the Java-side streaming fast path.
-            if not reservation.commit_frame():
+            committed = (reservation.commit_frame(channel=axes.get("channel"))
+                         if charge_by_channel else reservation.commit_frame())
+            if not committed:
                 _note_budget_exhausted(
                     hook,
                     reservation.plan.frames,
@@ -5248,8 +5443,8 @@ def run_zstack(
     z_end_um: float,
     z_step_um: float,
     save_dir: str,
-    channel: str | None = None,
-    exposure_ms: float | None = None,
+    channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None,
     name: str = "zstack",
     hook_strategy: str | None = None,
     hook_params: dict | None = None,
@@ -5262,9 +5457,12 @@ def run_zstack(
     _reservation: Reservation | None = None,
     _events: list | None = None,
     analysis: dict | None = None,
+    channels_first: bool = False,
 ) -> dict:
     # Before set_exposure and before the sweep: an out-of-workspace save_dir
     # must not cost an acquisition to discover.
+    _refuse_multichannel(channels, locals())
+    _channel_shape(channels, exposure_ms, channels_first)
     if analysis is not None:
         raise ValueError("Pass analysis through execute_tool so consent precedes acquisition.")
     save_dir = guard.resolve_in_workspace(save_dir)
@@ -5282,16 +5480,20 @@ def run_zstack(
             "Acquisition and one hook log across every position. A "
             "hook_action_plan has no such route: its indices address one run's events."
         )
-    if channel:
-        _check_acquisition_channel(ctrl, guard, channel)
-    if exposure_ms is not None:
-        guard.check_exposure(exposure_ms)
+    preset_record = {}
+    if channels and not isinstance(_reservation, Reservation):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, channels)
+    if len(channels or ()) > 1 and exposure_ms is None:
+        exposure_ms = float(ctrl.core.get_exposure())
+    for exposure in _channel_exposures(channels, exposure_ms):
+        guard.check_exposure(exposure)
 
     # Event construction is pure, and everything above only reads or validates
     # the rig, so the capability guard below can precede the preamble's one
     # mutation without changing the order of any observable hardware action.
     events = _build_acquisition_events(
-        _events=_events, channel=channel, exposure_ms=exposure_ms,
+        _events=_events, channels=channels, exposure_ms=exposure_ms,
+        channels_first=channels_first,
         z_start=z_start_um, z_end=z_end_um, z_step=z_step_um,
     )
     guard.check_z(min(event["z"] for event in events))
@@ -5325,7 +5527,7 @@ def run_zstack(
     plan = plan_events(ctrl, events, exposure_ms)
     if hook is not None:
         plan = _plan_with_hook_dose(plan, hook, events=events, ctrl=ctrl, guard=guard)
-    if not channel and exposure_ms is not None:
+    if not channels and exposure_ms is not None:
         ctrl.core.set_exposure(exposure_ms)
     reservation = _reservation or _authorize_acquisition(ctrl, guard, plan)
     started_at = datetime.now(timezone.utc)
@@ -5344,11 +5546,13 @@ def run_zstack(
         )
     except _HookedAcquisitionFailure as exc:
         duration_s = timing_clock() - started
-        return {**_hooked_failure_result(exc, log_path), "timing": timing,
+        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events), **preset_record,
+                "timing": timing,
                 "duration_s": duration_s,
                 "duration_breakdown": _run_duration_breakdown(hook, teardown, duration_s)}
     result = {
         "status": "Z-stack complete.", "dataset_path": dataset_path,
+        **_final_channel_report(ctrl, events), **preset_record,
         "inter_frame_gap_summary": _gap_summary_payload(cadence),
         "timing": timing,
         "started_at": started_at.isoformat(),
@@ -5500,8 +5704,8 @@ def run_timelapse(
     n_frames: int | None,
     interval_s: float,
     save_dir: str,
-    channel: str | None = None,
-    exposure_ms: float | None = None,
+    channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None,
     name: str = "timelapse",
     laser_slot: int | None = None,
     hook_strategy: str | None = None,
@@ -5517,6 +5721,8 @@ def run_timelapse(
     _events: list | None = None,
     analysis: dict | None = None,
 ) -> dict:
+    _refuse_multichannel(channels, locals())
+    _channel_shape(channels, exposure_ms, False)
     if analysis is not None:
         raise ValueError("Pass analysis through execute_tool so consent precedes acquisition.")
     if (n_frames is None) == (max_frames is None):
@@ -5554,16 +5760,19 @@ def run_timelapse(
     trigger_preflight = None
     if laser_slot is not None:
         trigger_preflight = _verify_trigger_line_armed(ctrl, laser_slot)
-    if channel:
-        _check_acquisition_channel(ctrl, guard, channel)
-    if exposure_ms is not None:
-        guard.check_exposure(exposure_ms)
+    preset_record = {}
+    if channels and not isinstance(_reservation, Reservation):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, channels)
+    if len(channels or ()) > 1 and exposure_ms is None:
+        exposure_ms = float(ctrl.core.get_exposure())
+    for exposure in _channel_exposures(channels, exposure_ms):
+        guard.check_exposure(exposure)
 
     # Event construction is pure, and everything above only reads or validates
     # the rig, so the capability guard below can precede the preamble's one
     # mutation without changing the order of any observable hardware action.
     events = _build_acquisition_events(
-        _events=_events, channel=channel, exposure_ms=exposure_ms,
+        _events=_events, channels=channels, exposure_ms=exposure_ms,
         num_time_points=(n_frames if n_frames is not None else 1),
         time_interval_s=interval_s,
     )
@@ -5635,7 +5844,7 @@ def run_timelapse(
         try:
             result = _acquire_survey_with_detector(
                 ctrl, guard, [], save_dir, name, hook, progress, candidates,
-                channel=channel, exposure_ms=exposure_ms, adaptive=True,
+                channels=channels, exposure_ms=exposure_ms, adaptive=True,
                 illumination_envelope=illumination_envelope,
                 artifact_limits=artifact_limits,
                 named_stage_envelope=named_stage_envelope,
@@ -5647,6 +5856,7 @@ def run_timelapse(
         except _HookArtifactBudgetError as exc:
             return {"error": str(exc)}
         result.update(
+            preset_record,
             timing=_single_run_timing(n_frames=max_frames, interval_s=interval_s,
                                       hook=hook, adaptive=True),
             started_at=started_at.isoformat(),
@@ -5672,15 +5882,15 @@ def run_timelapse(
         if trigger_preflight is not None:
             result["trigger_preflight"] = trigger_preflight
         return result
-    # Without a channel, events carry no exposure, so set it directly. This is
+    # Without a channel axis, events carry no exposure, so set it directly. This is
     # the preamble's only mutation and therefore stays below the guard.
     plan = plan_events(
         ctrl, events, exposure_ms,
-        hardware_sequenced_burst=(interval_s == 0 and n_frames > 1),
+        hardware_sequenced_burst=(interval_s == 0 and n_frames > 1 and len(channels or ()) < 2),
     )
     if hook is not None:
         plan = _plan_with_hook_dose(plan, hook, events=events, ctrl=ctrl, guard=guard)
-    if not channel and exposure_ms is not None:
+    if not channels and exposure_ms is not None:
         ctrl.core.set_exposure(exposure_ms)
     reservation = _reservation or _authorize_acquisition(ctrl, guard, plan)
     started_at = datetime.now(timezone.utc)
@@ -5704,11 +5914,13 @@ def run_timelapse(
         )
     except _HookedAcquisitionFailure as exc:
         duration_s = timing_clock() - started
-        return {**_hooked_failure_result(exc, log_path), "timing": timing,
+        return {**_hooked_failure_result(exc, log_path), **_final_channel_report(ctrl, events), **preset_record,
+                "timing": timing,
                 "duration_s": duration_s,
                 "duration_breakdown": _run_duration_breakdown(hook, teardown, duration_s)}
     result = {
         "status": "Timelapse complete.", "dataset_path": dataset_path,
+        **_final_channel_report(ctrl, events), **preset_record,
         "inter_frame_gap_summary": _gap_summary_payload(cadence),
         "timing": timing,
         "started_at": started_at.isoformat(),
@@ -5716,6 +5928,9 @@ def run_timelapse(
         "duration_s": round(timing_clock() - started, 6),
         **_reservation_report(reservation),
     }
+    if len(channels or ()) > 1:
+        timing["channels"] = channels
+        _report_frame_spacing(timing, [result])
     if trigger_preflight is not None:
         result["trigger_preflight"] = trigger_preflight
     illumination = guard.declared_illumination_state(ctrl.core)
@@ -5814,6 +6029,7 @@ def _report_frame_spacing(timing: dict, rows: list[dict]) -> None:
     meanings = {"ElapsedTime-ms": "milliseconds since acquisition start",
                 "TimeReceivedByCore": "absolute arrival time at the core"}
     spacing, keys = {}, {}
+    multichannel = isinstance(timing.get("channels"), list) and len(timing["channels"]) > 1
     try:
         for row in rows:
             dataset = Dataset(row["dataset_path"])
@@ -5828,7 +6044,8 @@ def _report_frame_spacing(timing: dict, rows: list[dict]) -> None:
                              datetime.fromisoformat(metadata[key]))
                     if key == "ElapsedTime-ms" and not math.isfinite(value):
                         raise ValueError("non-finite frame timestamp")
-                    fields.setdefault(label, []).append((coords.get("time", 0), key, value))
+                    field = (label, coords.get("channel")) if multichannel else label
+                    fields.setdefault(field, []).append((coords.get("time", 0), key, value))
                 if not fields:
                     raise ValueError("no saved frame coordinates available")
                 for label, frames in fields.items():
@@ -5848,12 +6065,26 @@ def _report_frame_spacing(timing: dict, rows: list[dict]) -> None:
                     close()
         if not spacing:
             return
-        same_key = len(set(keys.values())) == 1
+        meanings_by_field = {label: meanings[key] for label, key in keys.items()}
+        if multichannel:
+            by_field, keys_by_field, meanings_nested = {}, {}, {}
+            for (field, channel), gaps in spacing.items():
+                by_field.setdefault(field, {})[channel] = gaps
+                keys_by_field.setdefault(field, {})[channel] = keys[(field, channel)]
+                meanings_nested.setdefault(field, {})[channel] = meanings_by_field[(field, channel)]
+            timing["observed_per_field_channel_spacing"] = by_field
+        unique_keys = set(keys.values())
+        if len(unique_keys) == 1:
+            timestamp_key = next(iter(unique_keys))
+            timestamp_meaning = meanings[timestamp_key]
+        elif multichannel:
+            timestamp_key, timestamp_meaning = keys_by_field, meanings_nested
+        else:
+            timestamp_key, timestamp_meaning = keys, meanings_by_field
         timing.update(
-            observed_per_field_spacing=spacing,
-            frame_timestamp_metadata_key=next(iter(keys.values())) if same_key else keys,
-            frame_timestamp_meaning=(meanings[next(iter(keys.values()))] if same_key else
-                                     {label: meanings[key] for label, key in keys.items()}),
+            observed_per_field_spacing=None if multichannel else spacing,
+            frame_timestamp_metadata_key=timestamp_key,
+            frame_timestamp_meaning=timestamp_meaning,
             verification="observed saved-frame spacing in seconds; downstream of shutter",
         )
     except Exception as exc:
@@ -7823,8 +8054,8 @@ def _protocol_shape_kwargs(protocol: str, params: dict,
         "snap": (),
     }
     allowed = {
-        "timelapse": {*required["timelapse"], "channel", "exposure_ms", "laser_slot"},
-        "zstack": {*required["zstack"], "channel", "exposure_ms"},
+        "timelapse": {*required["timelapse"], "channels", "channels_first", "exposure_ms", "laser_slot"},
+        "zstack": {*required["zstack"], "channels", "channels_first", "exposure_ms"},
         "snap": set(),
     }
     if protocol not in required:
@@ -7861,6 +8092,10 @@ def _protocol_shape_kwargs(protocol: str, params: dict,
             message += "; zstack parameters do not apply to a timelapse"
         raise ValueError(message + ".")
 
+    _channel_shape(params.get("channels"), params.get("exposure_ms"),
+                   params.get("channels_first", False))
+    if protocol != "zstack" and params.get("channels_first"):
+        raise ValueError("channels_first requires a Z sweep.")
     if protocol == "zstack":
         return {"z_start": params["z_start_um"], "z_end": params["z_end_um"],
                 "z_step": params["z_step_um"]}
@@ -7879,7 +8114,8 @@ def _plan_protocol_repetitions(
     shape = _protocol_shape_kwargs(protocol, params)
     exposure_ms = params.get("exposure_ms")
     events = _build_acquisition_events(
-        channel=params.get("channel"), exposure_ms=exposure_ms, **shape
+        channels=params.get("channels"), exposure_ms=exposure_ms,
+        channels_first=params.get("channels_first", False), order="ptzc", **shape
     )
     one = plan_events(ctrl, events, exposure_ms)
     return AcquisitionPlan(
@@ -7887,6 +8123,13 @@ def _plan_protocol_repetitions(
         one.exposure_ms_per_frame,
         one.estimated_duration_s * repetitions,
         one.estimated_bytes * repetitions,
+        immediate_multichannel_timepoints=one.immediate_multichannel_timepoints,
+        exposure_by_channel=one.exposure_by_channel,
+        planned_illuminated_ms=(one.illuminated_ms * repetitions
+                                if one.exposure_by_channel else None),
+        images_per_dataset=one.frames,
+        channels_per_event_group=one.channels_per_event_group,
+        images_per_timepoint=one.images_per_timepoint,
     ), events
 
 
@@ -7999,6 +8242,7 @@ def _run_protocol_at(
         )
         return {"position": pos_label, **moved, **marked, **r}
     elif protocol == "timelapse":
+        params = {key: value for key, value in params.items() if key != "channels_first"}
         r = run_timelapse(
             ctrl, guard, save_dir=pos_save_dir, name=pos_label,
             _reservation=reservation, _events=events, **params
@@ -8077,9 +8321,17 @@ def run_multiposition_acquisition(
         return {"error": f"save_dir is required for protocol '{protocol}'."}
     params = protocol_params or {}
     try:
+        _refuse_multichannel(params.get("channels"), {**locals(), **params})
         shape = _protocol_shape_kwargs(protocol, params, acquisition_order)
     except (ValueError, KeyError) as exc:
         return {"error": str(exc)}
+    preset_record = {}
+    if params.get("channels"):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, params["channels"])
+    if len(params.get("channels") or ()) > 1 and params.get("exposure_ms") is None:
+        params = {**params, "exposure_ms": float(ctrl.core.get_exposure())}
+    for exposure in _channel_exposures(params.get("channels"), params.get("exposure_ms")):
+        guard.check_exposure(exposure)
     # One reporting shape for every route; private execution consumes this
     # resolved plan rather than maintaining another timing vocabulary.
     timing = {
@@ -8092,6 +8344,7 @@ def run_multiposition_acquisition(
         ),
         "requested_interval_s": params.get("interval_s"),
         "exposure_ms": params.get("exposure_ms"),
+        **({"channels": params["channels"]} if len(params.get("channels") or ()) > 1 else {}),
         "observed_per_field_spacing": None,
         "observed_per_field_spacing_meaning": (
             None if protocol != "timelapse" else
@@ -8158,19 +8411,16 @@ def run_multiposition_acquisition(
                      and any(p.get("z_um") is None for p in event_positions) else None)
         prepared = _prepare_position_events(
             guard, event_positions, shape, acquisition_order,
-            params.get("channel"), params.get("exposure_ms"), current_z,
+            params.get("channels"), params.get("exposure_ms"), current_z,
+            channels_first=params.get("channels_first", False),
         )
-        if params.get("channel"):
-            _check_acquisition_channel(ctrl, guard, params["channel"])
-        if params.get("exposure_ms") is not None:
-            guard.check_exposure(params["exposure_ms"])
         if mark_positions:
             for pos_label, x_um, y_um, z_um in resolved:
                 ctrl.add_position(pos_label, float(x_um), float(y_um),
                                   float(z_um) if z_um is not None else None)
         added_labels = [item[0] for item in resolved] if mark_positions else []
         with _pause_live(ctrl, restore=False) as live_state:
-            if params.get("exposure_ms") is not None and not params.get("channel"):
+            if params.get("exposure_ms") is not None and not params.get("channels"):
                 ctrl.core.set_exposure(params["exposure_ms"])
             try:
                 hooked = _acquire_positions_with_hook(
@@ -8179,7 +8429,8 @@ def run_multiposition_acquisition(
                                for n, x, y, z in resolved],
                     save_dir=save_dir, name=name, hook_strategy=hook_strategy,
                     hook_params=hook_params, log_path=log_path,
-                    channel=params.get("channel"), exposure_ms=params.get("exposure_ms"),
+                    channels=params.get("channels"), exposure_ms=params.get("exposure_ms"),
+                    channels_first=params.get("channels_first", False),
                     illumination_envelope=illumination_envelope,
                     artifact_limits=artifact_limits,
                     acquisition_order=acquisition_order, timing=timing,
@@ -8217,7 +8468,7 @@ def run_multiposition_acquisition(
         # re-imaging the grid (design/23 Episode A). The non-hooked branch has
         # attached them since design/19 F3; this is the same fix on the path every
         # survey actually takes. read_hook_log joins to this on `position`.
-        return {**hooked, "tiles": [
+        return {**hooked, **preset_record, "tiles": [
             {"position": n, "x_um": round(x, 3), "y_um": round(y, 3),
              **({"z_um": round(z, 3)} if z is not None else {})}
             for n, x, y, z in resolved
@@ -8298,11 +8549,16 @@ def run_multiposition_acquisition(
         _report_frame_spacing(timing, [r for r in results if r.get("dataset_path")])
     n_ok = sum(1 for r in results if "error" not in r)
     payload = {
+        **preset_record,
         "status": f"{n_ok}/{total} positions completed.",
         "results": results,
         "acquisition_order": acquisition_order,
         "timing": timing,
     }
+    if last_run := next((r for r in reversed(results) if "last_planned_channel" in r), None):
+        payload.update({key: last_run[key] for key in
+                        ("last_planned_channel", "final_channel", "final_channel_error")
+                        if key in last_run})
     payload["duration_s"] = round(timing_clock() - composite_started, 6)
     payload["duration_breakdown"] = _run_duration_breakdown(
         None, {}, payload["duration_s"], accumulator=duration_accumulator)
@@ -8355,6 +8611,8 @@ def run_tile_acquisition(
     if analysis is not None:
         raise ValueError("Pass analysis through execute_tool so consent precedes acquisition.")
     try:
+        _refuse_multichannel((protocol_params or {}).get("channels"),
+                             {**locals(), **(protocol_params or {})}, always_hooked=False)
         _protocol_shape_kwargs(protocol, protocol_params or {}, acquisition_order)
     except (ValueError, KeyError) as exc:
         return {"error": str(exc)}
@@ -8455,6 +8713,8 @@ def run_multiposition_with_autofocus(
                      "snap. Use protocol='timelapse' with n_frames=1 and interval_s=0."
         }
     try:
+        _refuse_multichannel((protocol_params or {}).get("channels"),
+                             {**locals(), **(protocol_params or {})}, always_hooked=True)
         _protocol_shape_kwargs(protocol, protocol_params or {}, acquisition_order)
     except (ValueError, KeyError) as exc:
         return {"error": str(exc)}
@@ -8686,17 +8946,12 @@ def _plan_with_hook_dose(plan: AcquisitionPlan, hook: Any, *, events=None, ctrl=
     if extra_per_event == 0 and extra_absolute == 0:
         return plan
     extra = plan.frames * extra_per_event + extra_absolute
-    return AcquisitionPlan(
+    # Multichannel tools refuse hooks at entry, so hook exposures use the
+    # single-channel scalar. Hook snaps are analyzed in memory and aren't stored.
+    return replace(
+        plan,
         frames=plan.frames + extra,
-        exposure_ms_per_frame=plan.exposure_ms_per_frame,
-        estimated_duration_s=(
-            plan.estimated_duration_s + extra * plan.exposure_ms_per_frame / 1000.0
-        ),
-        # Autofocus snaps are analyzed in memory and are not stored.
-        estimated_bytes=plan.estimated_bytes,
-        hardware_sequenced_burst=plan.hardware_sequenced_burst,
-        software_allowance_s_per_frame=plan.software_allowance_s_per_frame,
-        software_allowance_evidence=plan.software_allowance_evidence,
+        estimated_duration_s=plan.estimated_duration_s + extra * plan.exposure_ms_per_frame / 1000.0,
     )
 
 
@@ -9190,8 +9445,9 @@ def _adaptive_result(
 
 def _prepare_position_events(
     guard: SafetyGuard, positions: list[dict], shape_kwargs: dict,
-    acquisition_order: str, channel: str | None = None,
-    exposure_ms: float | None = None, current_z: float | None = None,
+    acquisition_order: str, channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None, current_z: float | None = None,
+    *, channels_first: bool = False,
 ) -> tuple[bool, list[tuple[list[dict], list]]]:
     """Construct and guard every fixed position group without hardware access."""
     # A Z range makes the event list sweep Z itself, and multi_d_acquisition_events
@@ -9218,10 +9474,10 @@ def _prepare_position_events(
             ]
         else:
             event_shape["xy_positions"] = [(p["x_um"], p["y_um"]) for p in group]
-        if "num_time_points" in shape_kwargs:
+        if "num_time_points" in shape_kwargs or len(channels or ()) > 1:
             event_shape["order"] = ("ptcz" if acquisition_order == "position_then_time" else "tpcz")
         events = _build_acquisition_events(
-            channel=channel, exposure_ms=exposure_ms,
+            channels=channels, exposure_ms=exposure_ms, channels_first=channels_first,
             position_labels=[p["name"] for p in group], **event_shape,
         )
         zs = [event["z"] for event in events if "z" in event]
@@ -9242,11 +9498,12 @@ def _acquire_positions_with_hook(
     timing: dict,
     hook_params: dict | list[dict | None] | None = None,
     log_path: str | None = None,
-    channel: str | None = None,
-    exposure_ms: float | None = None,
+    channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None,
     illumination_envelope: dict | None = None,
     artifact_limits: dict | None = None,
     acquisition_order: str = "position_then_time",
+    channels_first: bool = False,
     _prepared: tuple | None = None,
     _started: float | None = None,
     **shape_kwargs: Any,
@@ -9275,13 +9532,10 @@ def _acquire_positions_with_hook(
                      and any(p.get("z_um") is not None for p in positions)
                      and any(p.get("z_um") is None for p in positions) else None)
         _prepared = _prepare_position_events(
-            guard, positions, shape_kwargs, acquisition_order, channel, exposure_ms, current_z
+            guard, positions, shape_kwargs, acquisition_order, channels, exposure_ms, current_z,
+            channels_first=channels_first
         )
     split, groups = _prepared
-    if channel:
-        _check_acquisition_channel(ctrl, guard, channel)
-    if exposure_ms is not None:
-        guard.check_exposure(exposure_ms)
     _emit_acquisition_diagnostic({
         "type": "acquisition_plan", "acquisition_order": acquisition_order,
         "timing": timing, "positions": [p["name"] for p in positions],
@@ -9399,6 +9653,7 @@ def _acquire_positions_with_hook(
                 duration_s=round(timing_clock() - started, 6),
                 **_reservation_report(reservation),
             )
+            result.update(_final_channel_report(ctrl, events))
             if hasattr(hook, "min_snr") and hasattr(hook, "threshold_source"):
                 result["observation_parameters"] = {
                     "min_snr": hook.min_snr, "min_snr_source": hook.threshold_source,
@@ -9669,8 +9924,8 @@ def _acquire_survey_with_detector(
     progress: SurveyProgress,
     candidates: "queue.Queue",
     max_idle_s: float = 60.0,
-    channel: str | None = None,
-    exposure_ms: float | None = None,
+    channels: list[str] | None = None,
+    exposure_ms: float | list[float] | None = None,
     adaptive: bool = False,
     illumination_envelope: dict | None = None,
     artifact_limits: dict | None = None,
@@ -9750,7 +10005,7 @@ def _acquire_survey_with_detector(
     for p in positions:
         guard.check_xy(p["x_um"], p["y_um"])
     survey_events = adaptive_events or _build_acquisition_events(
-        channel=channel, exposure_ms=exposure_ms,
+        channels=channels, exposure_ms=exposure_ms,
         position_labels=[p["name"] for p in positions],
         xy_positions=[(p["x_um"], p["y_um"]) for p in positions],
         **shape_kwargs,
@@ -9758,12 +10013,10 @@ def _acquire_survey_with_detector(
     if "z_start" in shape_kwargs:
         guard.check_z(min(event["z"] for event in survey_events))
         guard.check_z(max(event["z"] for event in survey_events))
-    if channel:
-        _check_acquisition_channel(ctrl, guard, channel)
-    if exposure_ms is not None:
-        guard.check_exposure(exposure_ms)
-        if not channel:
-            ctrl.core.set_exposure(exposure_ms)   # eventless exposure; see run_zstack
+    for exposure in _channel_exposures(channels, exposure_ms):
+        guard.check_exposure(exposure)
+    if not channels and exposure_ms is not None:
+        ctrl.core.set_exposure(exposure_ms)   # eventless exposure; see run_zstack
 
     _configure_hook_capabilities(
         hook, ctrl, guard, save_dir, name, illumination_envelope, artifact_limits,
@@ -9923,7 +10176,7 @@ def _acquire_survey_with_detector(
     duration_s = timing_clock() - started
     return _adaptive_result(
         dataset_path, hook.log_path, hook=hook,
-        **route_result, duration_s=duration_s,
+        **route_result, **_final_channel_report(ctrl, survey_events), duration_s=duration_s,
         duration_breakdown=_run_duration_breakdown(hook, teardown, duration_s),
         **(_reservation_report(reservation) if reservation is not None else {}),
         **({"_acquire_reservation": acquire_reservation}
@@ -10042,6 +10295,12 @@ def run_adaptive_survey(
                 "display-only. Use protocol='timelapse' with protocol_params="
                 "{'n_frames': 1, 'interval_s': 0} for one frame per tile."}
 
+    params = protocol_params or {}
+    try:
+        _refuse_multichannel(params.get("channels"), {**locals(), **params}, always_hooked=True)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
     acquire_params = None
     acquire_protocol = None
     acquire_channel = None
@@ -10056,6 +10315,8 @@ def run_adaptive_survey(
         acquire_channel = acquire_on_hit["channel"]
         acquire_protocol = acquire_on_hit["protocol"]
         acquire_params = dict(acquire_on_hit["protocol_params"])
+        if any(key in acquire_params for key in ("channels", "channels_first")):
+            return {"error": "acquire_on_hit uses its single channel argument."}
         if "z_start_um" in acquire_params or "z_end_um" in acquire_params:
             return {"error": "acquire_on_hit.protocol_params refuses absolute "
                     "z_start_um/z_end_um; use z_offset_start_um/z_offset_end_um."}
@@ -10081,13 +10342,16 @@ def run_adaptive_survey(
         else:
             return {"error": f"Unknown acquire_on_hit protocol {acquire_protocol!r}."}
 
-    params = protocol_params or {}
     try:
         shape = _protocol_shape_kwargs(protocol, params)
-    except ValueError as e:
-        return {"error": str(e)}
-    except KeyError as e:
-        return {"error": f"protocol_params for '{protocol}' is missing {e}."}
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except KeyError as exc:
+        return {"error": f"protocol_params for '{protocol}' is missing {exc}."}
+
+    preset_record = {}
+    if acquire_on_hit is None and params.get("channels"):
+        preset_record["authorized_preset_effects"] = _check_acquisition_channels(ctrl, guard, params["channels"])
 
     if position_names is not None:
         projection, conflict = _preflight_native_positions(
@@ -10130,9 +10394,9 @@ def run_adaptive_survey(
     channel_effects = None
     acquire_plan = None
     if acquire_on_hit is not None:
-        search_channel = params.get("channel")
+        search_channel = next(iter(params.get("channels") or ()), None)
         if not search_channel:
-            return {"error": "protocol_params.channel is required with acquire_on_hit."}
+            return {"error": "protocol_params.channels is required with acquire_on_hit."}
         try:
             acquire_plan, _ = _plan_protocol_repetitions(
                 ctrl, acquire_protocol, acquire_shape_for_plan, max_hits
@@ -10148,8 +10412,9 @@ def run_adaptive_survey(
         ctrl, guard, resolved, save_dir, name,
         hook=hook, progress=progress, candidates=candidates,
         max_idle_s=max_idle_s,
-        channel=None if acquire_on_hit is not None else params.get("channel"),
-        exposure_ms=params.get("exposure_ms"),
+        channels=None if acquire_on_hit is not None else params.get("channels"),
+        exposure_ms=(next(iter(_channel_exposures(params.get("channels"), params.get("exposure_ms"))), None)
+                     if acquire_on_hit is not None else params.get("exposure_ms")),
         adaptive=True, illumination_envelope=illumination_envelope,
         artifact_limits=artifact_limits, autofocus_budget=autofocus_budget,
         named_stage_envelope=named_stage_envelope,
@@ -10157,7 +10422,7 @@ def run_adaptive_survey(
         acquire_plan=acquire_plan,
         acquire_hits=hits if acquire_on_hit is not None else None,
         acquire_max_hits=max_hits,
-        search_phase_channel=params.get("channel") if acquire_on_hit is not None else None,
+        search_phase_channel=search_channel if acquire_on_hit is not None else None,
         acquire_phase_channel=acquire_channel,
         **shape,
     )
@@ -10197,7 +10462,7 @@ def run_adaptive_survey(
                         hit_shape = {"z_start": z_start, "z_end": z_end,
                                      "z_step": acquire_params["z_step_um"]}
                     events_for_hit = _build_acquisition_events(
-                        channel=None, exposure_ms=acquire_params.get("exposure_ms"),
+                        channels=None, exposure_ms=acquire_params.get("exposure_ms"),
                         position_labels=[hit["name"]],
                         xy_positions=[(hit["x_um"], hit["y_um"])], **hit_shape,
                     )
@@ -10300,7 +10565,7 @@ def run_adaptive_survey(
         )
         result["hits"] = [{k: v for k, v in hit.items() if k != "_key"}
                           for hit in hits]
-    return result
+    return {**result, **preset_record}
 
 
 # --- The read side: open what we wrote (design/42) ---
@@ -12935,7 +13200,7 @@ def execute_tool(
 
 
 _NESTED_PROTOCOL_PARAM_KEYS = {
-    "exposure_ms", "channel", "n_frames", "interval_s", "laser_slot",
+    "exposure_ms", "channels", "channels_first", "n_frames", "interval_s", "laser_slot",
     "z_start_um", "z_end_um", "z_step_um",
 }
 _UNEXPECTED_KEYWORD_RE = re.compile(

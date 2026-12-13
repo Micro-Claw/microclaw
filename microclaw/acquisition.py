@@ -24,8 +24,17 @@ class AcquisitionPlan:
     software_allowance_s_per_frame: float = 0.0
     software_allowance_evidence: str | None = None
 
+    exposure_by_channel: dict[str, float] | None = None
+    planned_illuminated_ms: float | None = None
+    images_per_dataset: int | None = None
+    channels_per_event_group: int = 1
+    images_per_timepoint: int | None = None
+    immediate_multichannel_timepoints: bool = False
+
     @property
     def illuminated_ms(self) -> float:
+        if self.planned_illuminated_ms is not None:
+            return self.planned_illuminated_ms
         return self.frames * self.exposure_ms_per_frame
 
 
@@ -68,8 +77,13 @@ class Reservation:
         self.completed_frames = 0
         self.overrun_frames = 0
         self._closed = False
+        self._unspent_ms = plan.illuminated_ms
+        self._unknown_channel_exposure = (
+            max(plan.exposure_by_channel.values()) if plan.exposure_by_channel
+            else plan.exposure_ms_per_frame
+        )
 
-    def commit_frame(self) -> bool:
+    def commit_frame(self, *, channel: str | None = None) -> bool:
         """Account for a returned frame without raising on an engine thread.
 
         False means the engine returned a frame outside the reservation.  The
@@ -84,7 +98,14 @@ class Reservation:
             fraction = 1 / self.plan.frames
             self.ledger.frames += 1
             self.ledger.bytes += math.ceil(self.plan.estimated_bytes * fraction)
-            self.ledger.illuminated_ms += self.plan.exposure_ms_per_frame
+            exposures = self.plan.exposure_by_channel
+            exposure = (exposures.get(channel, self._unknown_channel_exposure)
+                        if exposures else self.plan.exposure_ms_per_frame)
+            self.ledger.illuminated_ms += exposure
+            if exposures:
+                released = min(self._unspent_ms, exposure)
+                self._unspent_ms -= released
+                self.ledger._reserved_illuminated_ms -= released
             return True
 
     @property
@@ -95,7 +116,7 @@ class Reservation:
     def close(self) -> None:
         with self.ledger._lock:
             if not self._closed:
-                self.ledger._reserved_illuminated_ms -= self.plan.illuminated_ms
+                self.ledger._reserved_illuminated_ms -= self._unspent_ms
                 self.ledger._active_reservations -= 1
                 self._closed = True
 
@@ -106,17 +127,45 @@ class Reservation:
         self.close()
 
 
-def plan_events(ctrl, events: list, exposure_ms: float | None = None, *,
+def plan_events(ctrl, events: list, exposure_ms: float | list[float] | None = None, *,
                 hardware_sequenced_burst: bool = False,
                 frame_count: int | None = None) -> AcquisitionPlan:
     frames = len(events) if frame_count is None else frame_count
     if frames <= 0:
         raise SafetyViolation("Acquisition plan must contain at least one frame.")
-    exposure = (
-        float(exposure_ms)
-        if exposure_ms is not None
-        else float(ctrl.core.get_exposure())
+    fallback = None if isinstance(exposure_ms, list) else exposure_ms
+    exposure_by_channel = {}
+    timepoint_images = {}
+    exposures = []
+    duration_ms = 0.0
+    last_start = 0.0
+    has_deadlines = False
+    for event in events:
+        event = event if isinstance(event, dict) else {}
+        exposure = event.get("exposure")
+        if exposure is None:
+            if fallback is None:
+                fallback = float(ctrl.core.get_exposure())
+            exposure = fallback
+        exposure = float(exposure)
+        exposures.append(exposure)
+        has_deadlines = has_deadlines or "min_start_time" in event
+        deadline = float(event.get("min_start_time", 0.0))
+        last_start = max(last_start, deadline)
+        duration_ms = max(duration_ms, deadline * 1000) + exposure
+        axes = event.get("axes", {})
+        channel = axes.get("channel")
+        if channel is not None:
+            exposure_by_channel[channel] = exposure
+            if "time" in axes:
+                time = axes["time"]
+                timepoint_images[time] = timepoint_images.get(time, 0) + 1
+    exposure = exposures[0] if exposures else float(
+        ctrl.core.get_exposure() if fallback is None else fallback
     )
+    mixed = any(value != exposure for value in exposures)
+    remaining = max(0, frames - len(events))
+    illuminated_ms = math.fsum(exposures) + remaining * exposure
     width = int(ctrl.core.get_image_width())
     height = int(ctrl.core.get_image_height())
     bpp = int(ctrl.core.get_bytes_per_pixel())
@@ -126,12 +175,20 @@ def plan_events(ctrl, events: list, exposure_ms: float | None = None, *,
     # are knowable before dispatch, while camera readout, stage settling,
     # autofocus, and filter switching are rig-dependent and unmeasured.
     # Consequently max_duration_s bounds this estimate, not actual wall time.
-    last_start = max(
-        (float(e.get("min_start_time", 0.0)) for e in events if isinstance(e, dict)),
-        default=0.0,
-    )
-    duration = max(frames * exposure / 1000.0, last_start + exposure / 1000.0)
+    # Bounded adaptive callers provide a seed and an upper bound on the number
+    # of repetitions. Their runtime clock is planned separately.
+    duration = (duration_ms + remaining * exposure) / 1000
+    if not mixed and len(exposure_by_channel) < 2:
+        # Keep the existing single-stream estimate, including its rounding.
+        duration = max(frames * exposure / 1000.0, last_start + exposure / 1000.0)
     return AcquisitionPlan(
         frames, exposure, duration, frames * width * height * bpp,
         hardware_sequenced_burst=hardware_sequenced_burst,
+        exposure_by_channel=exposure_by_channel if mixed else None,
+        planned_illuminated_ms=illuminated_ms if mixed else None,
+        channels_per_event_group=max(1, len(exposure_by_channel)),
+        images_per_timepoint=(max(timepoint_images.values(), default=None)
+                              if len(exposure_by_channel) > 1 else None),
+        immediate_multichannel_timepoints=(len(exposure_by_channel) > 1
+                                           and bool(timepoint_images) and not has_deadlines),
     )

@@ -7,10 +7,10 @@ from microclaw import tools
 from microclaw import tools_schema
 
 
-TIMELAPSE = {"n_frames": 2, "interval_s": 0, "channel": "DAPI",
+TIMELAPSE = {"n_frames": 2, "interval_s": 0, "channels": ["DAPI"],
              "exposure_ms": 5, "laser_slot": 1}
 ZSTACK = {"z_start_um": 0, "z_end_um": 2, "z_step_um": 1,
-          "channel": "DAPI", "exposure_ms": 5}
+          "channels": ["DAPI"], "exposure_ms": 5}
 
 
 @pytest.mark.parametrize(
@@ -200,7 +200,7 @@ def test_acquire_on_hit_timelapse_requires_interval_before_search_frame(
     result = tools.run_adaptive_survey(
         ctrl, guard, protocol="timelapse", save_dir=str(tmp_path),
         hook_strategy="saved", positions=[{"name": "p", "x_um": 0, "y_um": 0}],
-        protocol_params={"n_frames": 1, "interval_s": 0, "channel": "DAPI"},
+        protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["DAPI"]},
         acquire_on_hit={
             "channel": "FITC", "protocol": "timelapse", "max_hits": 1,
             "protocol_params": {"n_frames": 2, "exposure_ms": 5},
@@ -243,7 +243,7 @@ def _run_acquire_on_hit_zstack(tmp_path, monkeypatch, acquire_params):
     result = tools.run_adaptive_survey(
         ctrl, guard, protocol="timelapse", save_dir=str(tmp_path),
         hook_strategy="saved", positions=[{"name": "p", "x_um": 0, "y_um": 0}],
-        protocol_params={"n_frames": 1, "interval_s": 0, "channel": "DAPI"},
+        protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["DAPI"]},
         acquire_on_hit={
             "channel": "FITC", "protocol": "zstack", "max_hits": 2,
             "protocol_params": acquire_params,
@@ -507,7 +507,7 @@ def test_acquire_on_hit_guards_generated_extrema_before_submission(rig, monkeypa
 
     monkeypatch.setattr(tools, '_acquire_survey_with_detector', search)
     result = json.loads(tools.execute_tool('run_adaptive_survey', {
-        'protocol': 'timelapse', 'protocol_params': {'n_frames': 1, 'interval_s': 0, 'channel': 'DAPI'},
+        'protocol': 'timelapse', 'protocol_params': {'n_frames': 1, 'interval_s': 0, 'channels': ['DAPI']},
         'positions': [dict(name='seed', x_um=0., y_um=0.)],
         'save_dir': rig.params['save_dir'], 'hook_strategy': 'saved',
         'acquire_on_hit': {'channel': 'FITC', 'protocol': 'zstack', 'max_hits': 1,
@@ -606,3 +606,121 @@ def test_absolute_sweep_refusal_still_teaches_the_absolute_rule():
     assert caught.value.check == "equal_endpoints"
     assert "absolute stage coordinates" in str(caught.value)
     assert 'protocol="timelapse"' in str(caught.value)
+
+
+@pytest.mark.parametrize("tool", [
+    "run_zstack", "run_timelapse", "run_multiposition_acquisition",
+    "run_tile_acquisition", "run_multiposition_with_autofocus", "run_adaptive_survey",
+])
+@pytest.mark.parametrize("capability", tools.HOOK_CAPABILITY_ARGS)
+@pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
+def test_multichannel_capabilities_refuse_at_each_entry(
+    tmp_path, monkeypatch, tool, capability, channels,
+):
+    from types import SimpleNamespace
+    from microclaw.safety import SafetyConstraints, SafetyGuard
+
+    moves, writes = [], []
+    core = SimpleNamespace(
+        set_xy_position=lambda *args: moves.append(args),
+        set_position=lambda *args: moves.append(args),
+        set_exposure=writes.append,
+        get_available_configs=lambda group: ["DAPI", "FITC"],
+        get_camera_device=lambda: "Camera",
+        get_config_data=lambda *args: [],
+        get_x_position=lambda: 0.0, get_y_position=lambda: 0.0,
+    )
+    ctrl = SimpleNamespace(core=core, set_xy=lambda *args: moves.append(args))
+    guard = SafetyGuard(SafetyConstraints())
+    if tool in {"run_zstack", "run_timelapse"}:
+        parameters = ({"z_start_um": 0, "z_end_um": 1, "z_step_um": 1}
+                      if tool == "run_zstack" else {"n_frames": 1, "interval_s": 0})
+        if tool == "run_zstack":
+            guard._c.stage.z_min, guard._c.stage.z_max = -10, 10
+        call = lambda: getattr(tools, tool)(
+            ctrl, guard, save_dir=str(tmp_path), channels=channels, exposure_ms=13,
+            **parameters, **{capability: "invalid capability"},
+        )
+    else:
+        params = {"n_frames": 1, "interval_s": 0, "channels": channels,
+                  capability: "invalid capability"}
+        call = lambda: _call_outer(tool, ctrl, guard, params, False, tmp_path)
+
+    # The single-channel control reaches the existing refusal for a capability
+    # with invalid input. The mixed list must fail at the new entry guard.
+    try:
+        result = call()
+    except (ValueError, TypeError, tools.SafetyViolation) as exc:
+        error = str(exc)
+    else:
+        error = result["error"]
+    if len(channels) > 1:
+        assert "Multiple channels are incompatible" in error
+        assert capability in error
+    else:
+        assert "Multiple channels" not in error
+    assert not moves
+    assert not writes
+
+
+@pytest.mark.parametrize("channels, exposures, first, expected", [
+    (["DAPI"], 13, False, [(0, "DAPI"), (1, "DAPI")]),
+    (["DAPI", "FITC"], [13, 27], False,
+     [(0, "DAPI"), (0, "FITC"), (1, "DAPI"), (1, "FITC")]),
+    (["DAPI", "FITC"], [13, 27], True,
+     [(0, "DAPI"), (1, "DAPI"), (0, "FITC"), (1, "FITC")]),
+])
+def test_channels_first_changes_physical_z_stack_order(channels, exposures, first, expected):
+    events = tools._build_acquisition_events(
+        channels=channels, exposure_ms=exposures, channels_first=first,
+        z_start=0, z_end=1, z_step=1,
+    )
+    assert [(event["z"], event["axes"]["channel"]) for event in events] == expected
+    if len(channels) == 1:
+        import pycromanager
+        assert repr(events) == repr(pycromanager.multi_d_acquisition_events(
+            z_start=0, z_end=1, z_step=1, channel_group="Channel",
+            channels=channels, channel_exposures_ms=[exposures],
+        ))
+
+
+@pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
+def test_cadence_uses_fixed_preset_axis_not_camera_channel(monkeypatch, channels):
+    monkeypatch.setattr(tools, "Dataset", lambda _: object())
+    images = [
+        ({"position": "p", "time": time, "channel": channel},
+         {"Channel": "Default", "ElapsedTime-ms": time * (2000 + 500 * index)})
+        for time in (0, 1)
+        for index, channel in enumerate(channels)
+    ]
+    monkeypatch.setattr(tools, "_iter_present_coords", lambda *a, **k: iter(images))
+    timing = {"strategy": "per_position_clock", "channels": channels}
+    tools._report_frame_spacing(timing, [{"dataset_path": "movie"}])
+    if len(channels) == 2:
+        assert timing["observed_per_field_channel_spacing"] == {"p": {"DAPI": [2], "FITC": [2.5]}}
+    else:
+        assert timing["observed_per_field_spacing"] == {"p": [2]}
+
+
+def test_tile_returns_to_center_after_delegated_error(tmp_path, monkeypatch):
+    moves = []
+    ctrl = type("Controller", (), {
+        "core": type("Core", (), {
+            "get_x_position": lambda _: 10,
+            "get_y_position": lambda _: 20,
+        })(),
+        "set_xy": lambda _, x, y: moves.append((x, y)),
+    })()
+
+    def failed_run(ctrl, guard, **kwargs):
+        ctrl.set_xy(15, 20)
+        return {"error": "failed after moving"}
+
+    monkeypatch.setattr(tools, "run_multiposition_acquisition", failed_run)
+    result = tools.run_tile_acquisition(
+        ctrl, object(), rows=1, cols=2, step_um=10, protocol="timelapse",
+        protocol_params={"n_frames": 1, "interval_s": 0, "channels": ["DAPI"]},
+        save_dir=str(tmp_path),
+    )
+    assert result["error"] == "failed after moving"
+    assert moves == [(15, 20), (10, 20)]

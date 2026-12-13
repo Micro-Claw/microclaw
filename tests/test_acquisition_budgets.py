@@ -631,3 +631,28 @@ def test_a_disclosure_alone_never_blocks_but_annotates_a_real_confirmation(
     assert len(calls) == 1
     assert "hardware-sequenced burst" in calls[0]
     assert "2 frames" in calls[0]
+
+
+@pytest.mark.parametrize("channels", [["DAPI"], ["DAPI", "FITC"]])
+def test_channel_disclosure_and_rollover_use_images_per_dataset(monkeypatch, channels):
+    from microclaw import tools
+
+    ctrl = MagicMock()
+    ctrl.core.get_image_width.return_value = 10
+    ctrl.core.get_image_height.return_value = 10
+    ctrl.core.get_bytes_per_pixel.return_value = 2
+    params = {"channels": channels, "exposure_ms": [13, 27][:len(channels)],
+              "n_frames": 2, "interval_s": 0}
+    plan, _ = tools._plan_protocol_repetitions(ctrl, "timelapse", params, 3)
+    assert plan.illuminated_ms == 6 * sum(params["exposure_ms"])
+    assert plan.frames == 6 * len(channels)
+    monkeypatch.setattr(tools, "_ndtiff_frame_bound", lambda _: 3)
+    with _disclosures(monkeypatch) as events:
+        tools._authorize_acquisition(ctrl, _guard(), plan).close()
+    text = _clause_text(events)
+    if len(channels) == 2:
+        assert "may batch images" in text
+        assert "may run as one hardware-sequenced burst of 4 images" in text
+        assert "Each dataset contains 4 images" in text
+    else:
+        assert text == ""

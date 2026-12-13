@@ -264,10 +264,10 @@ def test_required_failure_survives_every_acquisition_boundary(name, followup, cl
         hook = UntrustedHookAdapter(SimpleNamespace(analyze_frame=lambda image, metadata: None))
         hook.post_hardware_hook_fn = required_focus.post_hardware_hook_fn
         inputs[name]["hook_strategy"] = "saved_focus"
-        inputs[name]["protocol_params"]["channel"] = "DAPI"
+        inputs[name]["protocol_params"]["channels"] = ["DAPI"]
         inputs[name]["acquire_on_hit"] = {"channel": "DAPI", "protocol": "timelapse",
             "protocol_params": {"n_frames": 1, "interval_s": 0}, "max_hits": 1}
-        monkeypatch.setattr(tools, "_check_acquisition_channel", lambda *a, **k: None)
+        monkeypatch.setattr(tools, "_check_acquisition_channels", lambda *a, **k: None)
         monkeypatch.setattr(tools, "_set_channel_for_composite", lambda *a, **k: {})
         original_survey = tools._acquire_survey_with_detector
         def survey_with_prior_hit(*args, **kwargs):
